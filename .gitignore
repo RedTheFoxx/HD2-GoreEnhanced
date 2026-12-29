@@ -1,0 +1,21 @@
+# Build and generated output
+/build/
+/dist/
+/out/
+/release/
+
+# Local game files and extracted assets
+/local-game/
+/game-data/
+/extracted-assets/
+
+# Local tooling
+.idea/
+.vscode/
+*.user
+*.suo
+*.log
+*.tmp
+*.bak
+Thumbs.db
+.DS_Store
