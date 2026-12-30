@@ -74,7 +74,7 @@ Film film(float4 b, float4 n) {
   f.age = b.b;
   float e = b.r + (n.r - .5) * .045 * saturate(b.r * 12);
   f.edge = smoothstep(.055, .115, e);
-  f.wet = b.r * b.r * 4 * f.edge;
+  f.wet = (b.r * b.r * 4 + .15 * f.edge) * f.edge;
   float g = b.g + (n.g - .5) * lerp(.035, .075, f.cloth) * saturate(b.g * 10);
   float hard = smoothstep(.022, .055, g), soft = smoothstep(.015, .16, g);
   f.soaked = b.g * b.g * 5 * lerp(hard, soft, f.cloth);
@@ -103,19 +103,18 @@ float4 psMultiply(VsOut i) : COLOR0 {
   float d = (f.wet + soakedD) * pMode.x;
   float soak = saturate(soakedD / (soakedD + f.wet * 2.5 + 1e-4));
   // Whole blood absorbs about 25/mm in green and blue: a 0.05 mm film is already red.
-  float3 k = lerp(lerp(float3(2.6, 28, 32), float3(3.8, 16, 18), soak), float3(6.2, 22, 30), f.age);
+  float3 k = lerp(lerp(float3(8.0, 28, 32), float3(5.5, 16, 18), soak), float3(8.5, 22, 30), f.age);
   // Living skin scatters light back through the film several times: even the thin
   // smear a run leaves behind is a deep red, not a tint.
   float skin = pMode.z * (1 - f.cloth);
-  k += skin * float3(5.5, 8, 8) * (1 - .4 * f.age);
+  k += skin * float3(4.5, 8, 8) * (1 - .4 * f.age);
   float3 T = exp(-k * d);
-  float3 thin = lerp(float3(.105, .0045, .0045), float3(.045, .0105, .0058), f.age);
-  thin = lerp(thin, thin * float3(.62, .8, .8), skin);
-  float3 thick = lerp(lerp(float3(.028, .0011, .0014), float3(.028, .0038, .0032), soak),
-                      float3(.011, .0036, .0025), f.age);
-  float3 R = lerp(thin, thick, 1 - exp(-d * 2.0)) * lerp(1, detail, .25 + .75 * soak);
-  float3 cover = 1 - exp(-lerp(float3(8, 25, 25), float3(5, 14, 14), soak) * d);
-  float3 F = T + cover * R / albedo;
+  float3 thin = lerp(float3(.056, .0030, .0030), float3(.034, .0088, .0052), f.age);
+  thin = lerp(thin, thin * float3(.68, .8, .8), skin);
+  float3 thick = lerp(lerp(float3(.038, .0014, .0017), float3(.030, .0038, .0032), soak),
+                      float3(.012, .0038, .0026), f.age);
+  float3 R = lerp(thin, thick, 1 - exp(-d * 3.0)) * lerp(1, detail, .25 + .75 * soak);
+  float3 F = T + (1 - T) * R / albedo;
   // Dried crust is a little uneven and mat.
   F *= 1 - .22 * f.age * f.edge * (n.r - .3);
   F = lerp(1, pow(abs(F), 1 / 2.2), i.world.w);
