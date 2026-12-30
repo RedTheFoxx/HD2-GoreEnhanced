@@ -1,35 +1,103 @@
 # HD2 Gore Enhanced
 
-Projet communautaire visant à améliorer le comportement et le rendu du sang
-dans **Hidden & Dangerous 2**.
+Simulation du sang pour **Hidden & Dangerous 2: Sabre Squadron** : un plugin
+ASI qui remplace les effets de sang d'origine par un fluide calculé en temps
+réel, sur les corps comme sur le décor.
 
-> **État du projet :** fondation initiale. Aucune modification du jeu ni
-> compatibilité avec une version précise n'est encore validée.
+## Ce que fait le mod
 
-## Objectifs
+- **Circulation** : chaque homme touché a 4,7 à 5,6 L de sang, un pouls et une
+  pression qui réagissent à la perte. Les plaies sont artérielles, veineuses ou
+  capillaires selon la zone touchée ; elles coagulent, et le cœur s'arrête
+  quelques secondes après la mort.
+- **Jets et projections** : les artères giclent au rythme du pouls. Une balle
+  projette du sang à l'entrée et, si elle ressort, vers l'avant : sol, murs,
+  objets et corps voisins sont éclaboussés.
+- **Écoulement** : sur le décor, un film liquide par cellules de 4 mm suit la
+  pente et le relief réels du terrain, coule le long des murs, goutte, forme
+  des flaques et est absorbé selon le matériau. Sur une paroi il se divise en
+  filets : droits et longs sur le verre ou le métal, sinueux sur la pierre,
+  vite absorbés par la terre ou la toile.
+- **Uniformes et peau** : le sang part de la plaie, imbibe le tissu de proche
+  en proche, coule selon la posture et goutte des ourlets. Tissu, cuir, métal
+  et peau se comportent différemment.
+- **Rendu** : le sang filtre la lumière déjà calculée par le jeu, donc il suit
+  l'éclairage ambiant, de jour comme de nuit. Il brunit et mate en séchant.
 
-- Étudier les possibilités de modding sans distribuer de fichiers du jeu.
-- Définir des améliorations visuelles cohérentes avec le jeu et ses limites
-  techniques.
-- Documenter les versions, outils et procédures vérifiés.
-- Garder les changements réversibles et simples à installer et à retirer.
+## Installation
 
-Les détails de conception (types d'impacts, surfaces, persistance des effets,
-performances et compatibilité) seront fixés après vérification des formats et
-des capacités réellement disponibles. Ce dépôt ne présume pas d'une API ou
-d'un format particulier.
+Il faut :
 
-## Démarrage
+- l'édition GOG, `HD2_SabreSquadron.exe` (SHA-256 `1eebde47…e78c`) et
+  `LS3DF.dll` (`12c61eed…56ee`). Le plugin vérifie ces empreintes et reste
+  inactif sur toute autre version ;
+- un chargeur ASI, soit `d3d8.dll` de l'Ultimate ASI Loader de ThirteenAG ;
+- DXVK avec prise en charge de D3D8 (fourni par Proton et Wine-GE récents). Le
+  mod ne dessine rien avec le Direct3D 8 de Windows ;
+- [zig](https://ziglang.org) pour compiler.
 
-Ce dépôt contient actuellement la documentation de base. Il ne contient pas
-encore de mod installable, d'outil de modification ou de fichiers de jeu.
+```sh
+./build.sh                                # tests hors jeu, puis build/HD2.GoreEnhanced.asi
+./install.sh "/chemin/Hidden and Dangerous 2"
+./install.sh --remove "/chemin/Hidden and Dangerous 2"
+```
 
-Avant toute implémentation, les contributeurs devront documenter :
+Sans chemin, `install.sh` cherche le jeu dans `~/Games` et `~/.wine`.
+L'installation ajoute deux fichiers dans `scripts/` et n'en modifie aucun autre :
+il n'y a rien à restaurer après le retrait.
 
-1. l'édition et la version du jeu utilisées pour les essais ;
-2. les outils et formats de ressources effectivement vérifiés ;
-3. une méthode de sauvegarde, d'installation et de restauration ;
-4. les résultats de tests et les limites observées.
+Les réglages (quantité, jets, coagulation, viscosité, accroche, opacité, limites) sont décrits dans
+[config/HD2.GoreEnhanced.ini](config/HD2.GoreEnhanced.ini). Une mise à jour
+conserve ceux déjà installés et ajoute les nouveaux.
+
+## Vérifié
+
+Essais du 29 décembre 2026 : édition GOG, GE-Proton11-20 (DXVK 3.2.1), RTX 5090,
+1280×720, avec RagdollOverhaul 4.4 (4.5.1 pour les rechargements), CharacterLOD 2.0, ModIntegration, CutsceneFix
+et WidescreenFix chargés. Les coups étaient déclenchés par un outil de test qui
+appelle la fonction de dégâts du jeu.
+
+- Blessures par balle, explosion et lame ; jets, projections au sol et sur un
+  mur, coulures, filets dans le sens de la pente, imbibition des uniformes.
+- Mission de jour dans le désert, de nuit dans la neige, et en sous-bois.
+- 15 minutes de tirs sur 11 hommes avec un changement de mission : aucun
+  plantage, mémoire stable (environ 775 Mo pour tout le jeu), 76 à 95 images/s,
+  0,5 à 2,6 ms par image dans le thread du jeu.
+- Chargement d'une sauvegarde et redémarrage de mission répétés : décor et
+  corps redeviennent propres, et le sang fonctionne ensuite normalement.
+- Avec 11 blessés et plus de 400 carrés de décor tachés, un pas de calcul
+  dépasse parfois 16 ms : l'écoulement ralentit alors un peu, pas l'affichage.
+
+## Limites
+
+- Seule la version indiquée ci-dessus est prise en charge.
+- Le sang n'est pas enregistré dans les sauvegardes ni synchronisé en
+  multijoueur ; il disparaît au changement ou au redémarrage de mission et à
+  chaque chargement, y compris celui qui existait au moment de la sauvegarde.
+- La carrosserie de certains véhicules n'est pas un objet mobile ordinaire
+  pour le moteur. Le comportement des taches sur un véhicule qui roule n'a pas
+  été vérifié en jeu.
+- Les blessures n'ajoutent aucun dégât : la perte de sang est visuelle.
+- Au-delà des limites de l'ini, les taches et les corps les plus anciens sont
+  effacés en premier.
+- L'alt-tab en plein écran exclusif n'a pas été testé.
+
+## Organisation du code
+
+| Fichier | Rôle |
+|---|---|
+| `src/plugin.cpp` | accroches dans le jeu, thread de calcul, échanges |
+| `src/engine.h` | adresses et structures du moteur LS3DF |
+| `src/scenery.h`, `src/surfaces.h` | import de la géométrie du décor |
+| `src/sim.h` | circulation, plaies, jets, gouttes |
+| `src/tile.h` | film liquide sur le décor |
+| `src/atlas.h`, `src/body.h` | dépliage des corps, écoulement et imbibition |
+| `src/material.h` | propriétés des surfaces |
+| `src/render.cpp`, `shaders/blood.hlsl` | rendu Direct3D 9, shaders SM3 |
+| `tests/` | tests, banc de mesure et comparaison des coulures par matériau (`flow.cpp`), hors jeu |
+
+`./build.sh shaders` recompile aussi le HLSL (demande wine et
+`d3dcompiler_47.dll`) ; le résultat est déjà fourni dans `src/shaders.inc`.
 
 ## Principes de distribution
 
