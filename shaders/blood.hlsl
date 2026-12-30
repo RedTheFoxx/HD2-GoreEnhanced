@@ -103,17 +103,17 @@ float4 psMultiply(VsOut i) : COLOR0 {
   float d = (f.wet + soakedD) * pMode.x;
   float soak = saturate(soakedD / (soakedD + f.wet * 2.5 + 1e-4));
   // Whole blood absorbs about 25/mm in green and blue: a 0.05 mm film is already red.
-  float3 k = lerp(lerp(float3(1.6, 25, 28), float3(2.7, 14, 15), soak), float3(4.8, 19, 26), f.age);
+  float3 k = lerp(lerp(float3(2.6, 28, 32), float3(3.8, 16, 18), soak), float3(6.2, 22, 30), f.age);
   // Living skin scatters light back through the film several times: even the thin
   // smear a run leaves behind is a deep red, not a tint.
   float skin = pMode.z * (1 - f.cloth);
   k += skin * float3(5.5, 8, 8) * (1 - .4 * f.age);
   float3 T = exp(-k * d);
-  float3 thin = lerp(float3(.185, .0085, .0085), float3(.074, .0175, .0095), f.age);
+  float3 thin = lerp(float3(.105, .0045, .0045), float3(.045, .0105, .0058), f.age);
   thin = lerp(thin, thin * float3(.62, .8, .8), skin);
-  float3 thick = lerp(lerp(float3(.052, .0020, .0026), float3(.050, .0068, .0056), soak),
-                      float3(.017, .0058, .0040), f.age);
-  float3 R = lerp(thin, thick, 1 - exp(-d * 1.5)) * lerp(1, detail, .25 + .75 * soak);
+  float3 thick = lerp(lerp(float3(.028, .0011, .0014), float3(.028, .0038, .0032), soak),
+                      float3(.011, .0036, .0025), f.age);
+  float3 R = lerp(thin, thick, 1 - exp(-d * 2.0)) * lerp(1, detail, .25 + .75 * soak);
   float3 cover = 1 - exp(-lerp(float3(8, 25, 25), float3(5, 14, 14), soak) * d);
   float3 F = T + cover * R / albedo;
   // Dried crust is a little uneven and mat.
@@ -189,7 +189,7 @@ float4 psDrop(DropOut i) : COLOR0 {
   float3 V = normalize(pEye.xyz - i.world.xyz), S = normalize(i.side);
   float3 N = normalize(S * i.uv.x + V * sqrt(saturate(1 - i.uv.x * i.uv.x)) + float3(0, .15, 0));
   float body = sqrt(saturate(1 - r));
-  float3 blood = lerp(float3(.85, .06, .05), float3(.50, .024, .024), body);
+  float3 blood = lerp(float3(.56, .035, .030), float3(.30, .014, .014), body);
   float3 c = blood * i.color.rgb;
   float3 R = reflect(-V, N);
   c += pSky.rgb * (.03 + .5 * pow(1 - saturate(dot(N, V)), 4)) * saturate(R.y + .4) * .6;
