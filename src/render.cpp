@@ -79,7 +79,7 @@ bool Renderer::ready(IDirect3DDevice9 *d) {
       D3DDECL_END()};
   need(d->CreateVertexDeclaration(surf, &declSurf), "surface layout");
   need(d->CreateVertexDeclaration(drp, &declDrop), "drop layout");
-  constexpr int N = 128;
+  constexpr int N = 256;
   need(d->CreateTexture(N, N, 0, D3DUSAGE_AUTOGENMIPMAP, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &noise,
                         nullptr), "noise texture");
   D3DLOCKED_RECT l;
@@ -94,7 +94,7 @@ bool Renderer::ready(IDirect3DDevice9 *d) {
       uint32_t c = 0;
       for (int k = 0; k < 4; k++) {
         float v = 0, w = .5f;
-        for (int f = 8; f <= 64; f *= 2, w *= .5f) {
+        for (int f = 8; f <= 128; f *= 2, w *= .5f) {
           float fx = float(x) * float(f) / N, fy = float(y) * float(f) / N;
           int ix = int(fx), iy = int(fy);
           float ax = fx - float(ix), ay = fy - float(iy);
@@ -103,7 +103,7 @@ bool Renderer::ready(IDirect3DDevice9 *d) {
           v += w * lerpf(lerpf(n(ix, iy), n(ix + 1, iy), ax),
                          lerpf(n(ix, iy + 1), n(ix + 1, iy + 1), ax), ay);
         }
-        c |= uint32_t(clampf((v / .9375f - .5f) * 1.5f + .5f, 0, 1) * 255.f) << (k * 8);
+        c |= uint32_t(clampf((v / .96875f - .5f) * 1.5f + .5f, 0, 1) * 255.f) << (k * 8);
       }
       ((uint32_t *)((uint8_t *)l.pBits + y * l.Pitch))[x] = c;
     }
@@ -166,29 +166,72 @@ void Renderer::uploadTile(IDirect3DDevice9 *d, Tile &t) {
   D3DLOCKED_RECT l;
   if (!g->tex || FAILED(g->tex->LockRect(0, &l, nullptr, 0)))
     return;
-  auto cell = [](const Tile &q, int u, int v) {
-    int i = Tile::at(u, v);
-    return Body::pack(q.h[i], q.s[i], q.age[i], q.mat[i] < S_COUNT && substrate(q.mat[i]).wick > .3f);
+  struct Px {
+    float r, g, b, a;
   };
-  for (int y = 0; y < TT; y++) {
-    uint32_t *row = (uint32_t *)((uint8_t *)l.pBits + y * l.Pitch);
-    int v = y - TG;
-    for (int x = 0; x < TT; x++) {
-      int u = x - TG;
-      if (unsigned(u) < unsigned(TN) && unsigned(v) < unsigned(TN)) {
-        row[x] = cell(t, u, v);
-        continue;
+  constexpr int BUF = TT + 2;
+  static Px srcBuf[BUF * BUF], tmpBuf[BUF * BUF];
+  auto sampleCell = [&](int u, int v) -> Px {
+    const Tile *q = &t;
+    int uu = u, vv = v;
+    if (unsigned(uu) >= unsigned(TN) || unsigned(vv) >= unsigned(TN)) {
+      if (uu < 0 && q->nb[0]) q = q->nb[0], uu += TN;
+      else if (uu >= TN && q->nb[1]) q = q->nb[1], uu -= TN;
+      if (vv < 0 && q->nb[2]) q = q->nb[2], vv += TN;
+      else if (vv >= TN && q->nb[3]) q = q->nb[3], vv -= TN;
+      if (unsigned(uu) >= unsigned(TN) || unsigned(vv) >= unsigned(TN)) {
+        q = &t;
+        uu = u;
+        vv = v;
+        if (vv < 0 && q->nb[2]) q = q->nb[2], vv += TN;
+        else if (vv >= TN && q->nb[3]) q = q->nb[3], vv -= TN;
+        if (uu < 0 && q->nb[0]) q = q->nb[0], uu += TN;
+        else if (uu >= TN && q->nb[1]) q = q->nb[1], uu -= TN;
       }
-      // Gutter: continue into the neighbour so that filtering is seamless.
-      int uu = u, vv = v;
-      const Tile *q = &t;
-      if (u < 0 && t.nb[0]) q = t.nb[0], uu = u + TN;
-      else if (u >= TN && t.nb[1]) q = t.nb[1], uu = u - TN;
-      else if (v < 0 && t.nb[2]) q = t.nb[2], vv = v + TN;
-      else if (v >= TN && t.nb[3]) q = t.nb[3], vv = v - TN;
       uu = uu < 0 ? 0 : uu >= TN ? TN - 1 : uu;
       vv = vv < 0 ? 0 : vv >= TN ? TN - 1 : vv;
-      row[x] = cell(*q, uu, vv);
+    }
+    int i = Tile::at(uu, vv);
+    float r = sqrtf(fmaxf(q->h[i], 0.f) * .25f);
+    float g = sqrtf(fmaxf(q->s[i], 0.f) * .2f);
+    if (r > 1.f) r = 1.f;
+    if (g > 1.f) g = 1.f;
+    float b = float(q->age[i]) * (1.f / 255.f);
+    float a = (q->mat[i] < S_COUNT && substrate(q->mat[i]).wick > .3f) ? 1.f : 0.f;
+    return {r, g, b, a};
+  };
+  for (int y = 0; y < BUF; y++)
+    for (int x = 0; x < BUF; x++)
+      srcBuf[y * BUF + x] = sampleCell(x - 1 - TG, y - 1 - TG);
+  // Separable 3-tap isotropic Gaussian [0.22, 0.56, 0.22] smooths grid contours cleanly.
+  auto blend3 = [](const Px &p0, const Px &p1, const Px &p2) -> Px {
+    float r = p0.r * .22f + p1.r * .56f + p2.r * .22f;
+    float g = p0.g * .22f + p1.g * .56f + p2.g * .22f;
+    float w0 = .22f * (p0.r + p0.g + 1e-4f), w1 = .56f * (p1.r + p1.g + 1e-4f),
+          w2 = .22f * (p2.r + p2.g + 1e-4f);
+    float invW = 1.f / (w0 + w1 + w2);
+    float b = (p0.b * w0 + p1.b * w1 + p2.b * w2) * invW;
+    float a = (p0.a * w0 + p1.a * w1 + p2.a * w2) * invW;
+    return {r, g, b, a};
+  };
+  for (int y = 0; y < BUF; y++) {
+    int row = y * BUF;
+    tmpBuf[row] = srcBuf[row];
+    for (int x = 1; x < BUF - 1; x++)
+      tmpBuf[row + x] = blend3(srcBuf[row + x - 1], srcBuf[row + x], srcBuf[row + x + 1]);
+    tmpBuf[row + BUF - 1] = srcBuf[row + BUF - 1];
+  }
+  for (int y = 0; y < TT; y++) {
+    uint32_t *row = (uint32_t *)((uint8_t *)l.pBits + y * l.Pitch);
+    int sy = y + 1;
+    for (int x = 0; x < TT; x++) {
+      int sx = x + 1;
+      Px p = blend3(tmpBuf[(sy - 1) * BUF + sx], tmpBuf[sy * BUF + sx], tmpBuf[(sy + 1) * BUF + sx]);
+      uint32_t r8 = uint32_t(clampf(p.r, 0.f, 1.f) * 255.f + .5f);
+      uint32_t g8 = uint32_t(clampf(p.g, 0.f, 1.f) * 255.f + .5f);
+      uint32_t b8 = uint32_t(clampf(p.b, 0.f, 1.f) * 255.f + .5f);
+      uint32_t a8 = uint32_t(clampf(p.a, 0.f, 1.f) * 255.f + .5f);
+      row[x] = (a8 << 24) | (r8 << 16) | (g8 << 8) | b8;
     }
   }
   g->tex->UnlockRect(0);
@@ -295,7 +338,7 @@ void Renderer::draw(IDirect3DDevice9 *d, const std::vector<Tile *> &tiles,
     DWORD a = s ? D3DTADDRESS_WRAP : D3DTADDRESS_CLAMP;
     d->SetSamplerState(s, D3DSAMP_ADDRESSU, a);
     d->SetSamplerState(s, D3DSAMP_ADDRESSV, a);
-    d->SetSamplerState(s, D3DSAMP_MINFILTER, s == 1 ? D3DTEXF_ANISOTROPIC : D3DTEXF_LINEAR);
+    d->SetSamplerState(s, D3DSAMP_MINFILTER, D3DTEXF_ANISOTROPIC);
     d->SetSamplerState(s, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
     d->SetSamplerState(s, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
     d->SetSamplerState(s, D3DSAMP_MAXANISOTROPY, 8);

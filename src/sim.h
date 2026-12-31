@@ -26,7 +26,7 @@ struct SimConfig {
   float amount = 1.f;     // scales every volume
   float clotting = 1.f;   // time scale of clotting and drying
   float jets = 1.f;
-  int maxTiles = 512, maxDrops = 3000, maxBodies = 24;
+  int maxTiles = 768, maxDrops = 3000, maxBodies = 24;
 };
 
 struct Sim {
@@ -493,9 +493,14 @@ struct Sim {
       return;
     static const int DU[4] = {-1, 1, 0, 0}, DV[4] = {0, 0, -1, 1};
     bool touch[4] = {t.u0 == 0, t.u1 == TN - 1, t.v0 == 0, t.v1 == TN - 1};
+    bool nearEdge[4] = {t.u0 < TG, t.u1 >= TN - TG, t.v0 < TG, t.v1 >= TN - TG};
     float ny = t.axis == 1 ? float(t.sign) : 0.f;
     for (int k = 0; k < 4; k++) {
       Tile *o = t.nb[k];
+      if (o && nearEdge[k]) {
+        if (t.dirty && !o->dirty) o->dirty = true;
+        else if (o->dirty && !t.dirty) t.dirty = true;
+      }
       if (!touch[k] && !(o && o->awake))
         continue;
       if (o && o->awake && !(k & 1))
@@ -517,32 +522,48 @@ struct Sim {
           t.nb[k] = o;
           o->nb[k ^ 1] = &t;
         }
-        if (!o->has(j) || t.h[i] + o->h[j] + t.s[i] + o->s[j] < .012f)
-          continue;
-        float fall = 0, d = o->depth[j] - t.depth[i];
-        if (fabsf(d) > (t.axis == 1 ? .010f : .014f)) {
-          if (ny <= 0 || fabsf(d) > .45f)
+        auto pair = [&](int jIdx, int jv, float dist, float weight, bool diag) {
+          if (!o->has(jIdx) || t.h[i] + o->h[jIdx] + t.s[i] + o->s[jIdx] < .012f)
+            return;
+          float fall = 0, d = o->depth[jIdx] - t.depth[i];
+          float thr = (t.axis == 1 ? .010f : .014f) * (diag ? 1.414f : 1.f);
+          if (fabsf(d) > thr) {
+            if (ny <= 0 || fabsf(d) > .45f)
+              return;
+            fall = d;
+          }
+          float q = Tile::exchange(t, i, v, *o, jIdx, jv, fall, ny, film, t.h, o->h, dist, weight);
+          if (!diag) {
+            const Substrate &m = substrate(t.mat[i]);
+            if (m.wick > 0 && o->mat[jIdx] == t.mat[i] && fall == 0.f) {
+              constexpr float RATE_SCALE = (.004f / TC) * (.004f / TC);
+              float s = wickFlow(t.s[i], o->s[jIdx], m.capacity, m.wick * RATE_SCALE, film.dt);
+              t.s[i] -= s, o->s[jIdx] += s;
+              q += fabsf(s);
+            }
+          }
+          if (q > 1e-5f) {
+            int ou = jIdx % TN, ov = jIdx / TN;
+            if (t.h[i] + t.s[i] > 1e-4f)
+              t.include(u, v);
+            o->include(ou, ov);
+            o->awake = o->dirty = o->used = t.dirty = true;
+            o->settled = t.settled = false;
+            if (q > 1e-3f)
+              o->calm = t.calm = 0;
+            if (q > .02f)
+              o->pace = 1;
+            o->touched = now;
+          }
+        };
+        pair(j, vv, TC, 2.f / 3.f, false);
+        for (int off : {-1, 1}) {
+          int ee = e + off;
+          if (ee < 0 || ee >= TN)
             continue;
-          fall = d;
-        }
-        float q = Tile::exchange(t, i, v, *o, j, vv, fall, ny, film, t.h, o->h);
-        const Substrate &m = substrate(t.mat[i]);
-        if (m.wick > 0 && o->mat[j] == t.mat[i] && fall == 0.f) {
-          float s = wickFlow(t.s[i], o->s[j], m.capacity, m.wick, film.dt);
-          t.s[i] -= s, o->s[j] += s;
-          q += fabsf(s);
-        }
-        if (q > 1e-5f) {
-          if (t.h[i] + t.s[i] > 1e-4f)
-            t.include(u, v);
-          o->include(uu, vv);
-          o->awake = o->dirty = o->used = t.dirty = true;
-          o->settled = t.settled = false;
-          if (q > 1e-3f)
-            o->calm = t.calm = 0;
-          if (q > .02f)
-            o->pace = 1;
-          o->touched = now;
+          int jj = k < 2 ? Tile::at(uu, ee) : Tile::at(ee, vv);
+          int jv = k < 2 ? ee : vv;
+          pair(jj, jv, TC * 1.41421356f, 1.f / 3.f, true);
         }
       }
     }

@@ -19,17 +19,50 @@ struct RayHit {
 
 struct SurfaceDb {
   static constexpr float CELL = 1.f;
+  struct TexRelief {
+    uint16_t w = 0, h = 0;
+    std::vector<int8_t> height;
+  };
   std::vector<SurfTri> tris;
   std::unordered_map<uint64_t, std::vector<uint32_t>> grid;
   std::vector<uint8_t> deadObj;
+  std::vector<TexRelief> texReliefs;
 
   static uint64_t key(int x, int z) { return uint64_t(uint32_t(x)) << 32 | uint32_t(z); }
   void clear() {
     tris.clear();
     grid.clear();
     deadObj.clear();
+    texReliefs.clear();
   }
   bool alive(const SurfTri &t) const { return t.obj >= deadObj.size() || !deadObj[t.obj]; }
+
+  // Bilinear sample of extracted surface luminance relief in [-1, 1] (dark seams < 0).
+  float sampleRelief(uint16_t tex, float u, float v) const {
+    if (tex >= texReliefs.size())
+      return 0.f;
+    const TexRelief &tr = texReliefs[tex];
+    if (tr.w == 0 || tr.h == 0 || tr.height.size() < size_t(tr.w) * tr.h)
+      return 0.f;
+    u -= floorf(u);
+    v -= floorf(v);
+    if (u < 0.f) u += 1.f;
+    if (v < 0.f) v += 1.f;
+    float fx = u * float(tr.w) - .5f, fy = v * float(tr.h) - .5f;
+    int x0 = int(floorf(fx)), y0 = int(floorf(fy));
+    float ax = fx - float(x0), ay = fy - float(y0);
+    int w = tr.w, h = tr.h;
+    auto at = [&](int x, int y) {
+      x %= w;
+      if (x < 0) x += w;
+      y %= h;
+      if (y < 0) y += h;
+      return float(tr.height[size_t(y) * size_t(w) + size_t(x)]) * (1.f / 127.f);
+    };
+    float top = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * ax;
+    float bot = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * ax;
+    return top + (bot - top) * ay;
+  }
 
   void add(const SurfTri &t) {
     uint32_t id = uint32_t(tris.size());

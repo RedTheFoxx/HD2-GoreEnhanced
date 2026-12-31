@@ -51,7 +51,7 @@ VsOut vsSurface(float3 pos : POSITION, float3 normal : NORMAL, float2 uv : TEXCO
   return o;
 }
 
-// Cubic B-spline in four bilinear taps: 4 mm cells become smooth contours.
+// Cubic B-spline in four bilinear taps: 2.5 mm cells become smooth contours.
 float4 bloodAt(float2 uv) {
   float2 p = uv * pTex.x - .5, i = floor(p), f = p - i, f2 = f * f, f3 = f2 * f;
   float2 w0 = (1 - f) * (1 - f) * (1 - f) / 6, w1 = (4 - 6 * f2 + 3 * f3) / 6,
@@ -68,14 +68,16 @@ float4 bloodAt(float2 uv) {
 struct Film {
   float wet, soaked, age, cloth, edge;
 };
-Film film(float4 b, float4 n) {
+Film film(float4 b, float4 n, float crevice) {
   Film f;
   f.cloth = b.a;
   f.age = b.b;
-  float e = b.r + (n.r - .5) * .045 * saturate(b.r * 12);
-  f.edge = smoothstep(.055, .115, e);
+  float relief = crevice * lerp(.055, .016, pMode.z) + (n.r - .5) * .026;
+  float e = b.r + relief * smoothstep(.015, .14, b.r);
+  float fw = clamp(fwidth(e) * 1.1, .008, .035);
+  f.edge = smoothstep(.078 - fw, .078 + fw, e);
   f.wet = (b.r * b.r * 4 + .15 * f.edge) * f.edge;
-  float g = b.g + (n.g - .5) * lerp(.035, .075, f.cloth) * saturate(b.g * 10);
+  float g = b.g + (crevice * .022 + (n.g - .5) * lerp(.028, .065, f.cloth)) * saturate(b.g * 10);
   float hard = smoothstep(.022, .055, g), soft = smoothstep(.015, .16, g);
   f.soaked = b.g * b.g * 5 * lerp(hard, soft, f.cloth);
   return f;
@@ -86,7 +88,6 @@ float4 psMultiply(VsOut i) : COLOR0 {
   clip(b.r + b.g - .012);
   float2 nuv = pMode.z > .5 ? i.uv * pTex.w : i.world.xz * pTex.w + i.world.yy * float2(1.7, .9);
   float4 n = tex2D(noiseMap, nuv);
-  Film f = film(b, n);
   float3 albedo = pAlbedo.rgb, around = pAlbedo.rgb;
   if (pAlbedo.w > .5) {
     albedo = pow(abs(tex2D(baseMap, i.base).rgb), 2.2);
@@ -94,6 +95,8 @@ float4 psMultiply(VsOut i) : COLOR0 {
   }
   float3 W = float3(.3, .6, .1);
   float lum = dot(albedo, W) + .004, mean = dot(around, W) + .004;
+  float crevice = pAlbedo.w > .5 ? clamp((mean - lum) / (mean + .04), -.6, .8) : 0;
+  Film f = film(b, n, crevice);
   albedo = max(albedo, .022);
   // Folds, seams and grain of the painted texture stay readable through a soaked
   // surface, and hold a little more blood where they are dark.
@@ -126,17 +129,26 @@ float4 psSpecular(VsOut i) : COLOR0 {
   clip(b.r + b.g * .5 - .03);
   float2 nuv = pMode.z > .5 ? i.uv * pTex.w : i.world.xz * pTex.w + i.world.yy * float2(1.7, .9);
   float4 n = tex2D(noiseMap, nuv);
-  Film f = film(b, n);
+  float crevice = 0;
+  if (pAlbedo.w > .5) {
+    float3 W = float3(.3, .6, .1);
+    float3 alb = pow(abs(tex2D(baseMap, i.base).rgb), 2.2);
+    float3 ard = pow(abs(tex2Dbias(baseMap, float4(i.base, 0, 3.5)).rgb), 2.2);
+    float lum = dot(alb, W) + .004, mean = dot(ard, W) + .004;
+    crevice = clamp((mean - lum) / (mean + .04), -.6, .8);
+  }
+  Film f = film(b, n, crevice);
   float fresh = saturate(1 - f.age * 1.15);
   float gloss = f.edge * saturate(f.wet * 9) * fresh +
                 .10 * saturate(f.soaked * 3) * fresh * (1 - f.edge);
   clip(gloss - .004);
-  // Meniscus normal from the film height.
-  float e = pTex.y * .9;
+  // Smooth meniscus normal from the film height.
+  float e = pTex.y * 1.35;
   float hx = bloodAt(i.uv + float2(e, 0)).r - bloodAt(i.uv - float2(e, 0)).r,
         hy = bloodAt(i.uv + float2(0, e)).r - bloodAt(i.uv - float2(0, e)).r;
-  float2 g = float2(hx, hy) * (8 * max(b.r, .08)) * .5e-3 / (pTex.z * .9) * 1.6;
-  g += (n.ba - .5) * .10 * (1 - f.edge * .6);
+  float2 g = float2(hx, hy) * (8 * max(b.r, .08)) * .5e-3 / (pTex.z * 1.35) * 1.6;
+  g += float2(ddx(crevice), ddy(crevice)) * .12 * (1 - saturate(f.wet * 2.5));
+  g += (n.ba - .5) * .08 * (1 - f.edge * .6);
   float3 N = normalize(i.normal), dpx = ddx(i.world.xyz), dpy = ddy(i.world.xyz);
   float2 dux = ddx(i.uv), duy = ddy(i.uv);
   float3 c1 = cross(dpy, N), c2 = cross(N, dpx);

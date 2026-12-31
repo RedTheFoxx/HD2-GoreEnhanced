@@ -22,7 +22,7 @@ int main(int argc, char **argv) {
       {S_GLASS, "glass"}, {S_METAL, "metal"}, {S_TILES, "tiles"}, {S_WOOD, "wood"},
       {S_PLASTER, "plaster"}, {S_CONCRETE, "concrete"}, {S_STONE, "stone"},
       {S_SOIL, "soil"}, {S_CANVAS, "canvas"}};
-  const int N = 9, W = 80, H = 300;
+  const int N = 9, W = int(.32f / TC), H = int(1.20f / TC);
   const float visc = argc > 2 ? float(atof(argv[2])) / 100.f : 1.f,
               grip = argc > 3 ? float(atof(argv[3])) / 100.f : 1.f,
               ml = argc > 4 ? float(atof(argv[4])) : 14.f, secs = argc > 5 ? float(atof(argv[5])) : 25.f;

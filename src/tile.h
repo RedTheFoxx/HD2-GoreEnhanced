@@ -5,8 +5,8 @@
 // A square of world surface seen along one axis, holding a thin film of blood
 // as a height field: free liquid on top (h), soaked or dried blood below (s).
 constexpr int TN = 124;               // cells per side
-constexpr float TC = .004f;           // 4 mm cells
-constexpr float TILE = TN * TC;       // 0.496 m
+constexpr float TC = .0025f;          // 2.5 mm cells
+constexpr float TILE = TN * TC;       // 0.310 m
 constexpr int TG = 2, TT = TN + 2 * TG; // texture gutter and size
 constexpr float CELL_MM2 = TC * TC * 1e6f;
 // Surface tension levels a film sideways even where gravity cannot.
@@ -131,13 +131,13 @@ struct Tile {
   float s[TN * TN];
   uint8_t age[TN * TN];
   uint8_t mat[TN * TN];
-  int8_t bump[TN * TN]; // 0.05 mm steps
+  int8_t bump[TN * TN]; // 0.025 mm steps
   uint8_t grip[TN * TN]; // contact line strength around that of the material, 32 = 1
 
   static int at(int u, int v) { return v * TN + u; }
   bool has(int i) const { return depth[i] < 1e29f; }
   float heightOf(int i, int v) const {
-    return (axis == 1 ? depth[i] : (float(iv * TN + v) + .5f) * TC) + float(bump[i]) * 5e-5f;
+    return (axis == 1 ? depth[i] : (float(iv * TN + v) + .5f) * TC) + float(bump[i]) * 2.5e-5f;
   }
   V3 worldOf(int u, int v) const {
     int i = at(u, v);
@@ -165,12 +165,12 @@ struct Tile {
 
   // Blood runs down in separate streams: a wet front breaks through where the
   // surface holds it least and drains its surroundings. Smooth materials have
-  // long weak lines, rough ones an irregular maze.
-  uint8_t gripAt(const Substrate &m, float gu, float gv, float steep) const {
-    float f = TC * 100.f / m.comb, along = axis == 1 ? 1.f : .06f + .8f * m.stray * m.stray;
-    float bend = (smoothNoise(gu * .045f, gv * .045f, 911u) - .5f) * 22.f * m.stray;
-    float n = smoothNoise((gu + bend) * f, gv * f * along, 401u) * .75f +
-              smoothNoise(gu * .5f, gv * .5f * along, 577u) * .25f;
+  // long weak lines, rough ones an irregular maze. Coordinates are in world metres.
+  uint8_t gripAt(const Substrate &m, float wu, float wv, float steep) const {
+    float f = 100.f / m.comb, along = axis == 1 ? 1.f : .06f + .8f * m.stray * m.stray;
+    float bend = (smoothNoise(wu * 11.25f, wv * 11.25f, 911u) - .5f) * .088f * m.stray;
+    float n = smoothNoise((wu + bend) * f, wv * f * along, 401u) * .75f +
+              smoothNoise(wu * 125.f, wv * 125.f * along, 577u) * .25f;
     float x = clampf((n - .34f) / .26f, 0, 1);
     x = x * x * (3 - 2 * x);
     return uint8_t(clampf(32.f * (1.f + steep * (x * 5.2f - .45f)), 4.f, 255.f));
@@ -252,14 +252,52 @@ struct Tile {
         if (!has(i))
           continue;
         count++;
-        float gu = float(iu * TN + u), gv = float(iv * TN + v);
+        float wu = (float(iu * TN + u) + .5f) * TC, wv = (float(iv * TN + v) + .5f) * TC;
+        float tr = 0.f;
+        uint32_t tid = owner[size_t(i)];
+        if (tid != 0xffffffffu) {
+          const SurfTri &t = db.tris[tid];
+          if (t.tex < db.texReliefs.size() && !db.texReliefs[t.tex].height.empty()) {
+            float q[3][3];
+            for (int k = 0; k < 3; k++)
+              toTile(axis, t.p[k], q[k][0], q[k][1], q[k][2]);
+            float det = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) -
+                        (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]);
+            if (fabsf(det) > 1e-9f) {
+              float b1 = ((wu - q[0][0]) * (q[2][1] - q[0][1]) -
+                          (q[2][0] - q[0][0]) * (wv - q[0][1])) / det;
+              float b2 = ((q[1][0] - q[0][0]) * (wv - q[0][1]) -
+                          (wu - q[0][0]) * (q[1][1] - q[0][1])) / det;
+              float b0 = 1.f - b1 - b2;
+              float bu = t.uv[0][0] * b0 + t.uv[1][0] * b1 + t.uv[2][0] * b2;
+              float bv = t.uv[0][1] * b0 + t.uv[1][1] * b1 + t.uv[2][1] * b2;
+              tr = db.sampleRelief(t.tex, bu, bv);
+            }
+          }
+        }
         const Substrate &m = substrate(mat[i]);
-        // Contact line hysteresis makes runs wander, the more so on a slope.
-        float rough = clampf((m.pinning - .5f) * 1.1f, .22f, 1.6f) * (1.f + (3.f + 9.f * m.stray) * lean);
-        float k = (smoothNoise(gu * .09f, gv * .09f, 77u) - .5f) * 1.5f +
-                  (smoothNoise(gu * .31f, gv * .31f, 131u) - .5f) * .8f;
-        bump[i] = int8_t(clampf(k * rough * 20.f, -120.f, 120.f));
-        grip[i] = gripAt(m, gu, gv, lean / .3f);
+        if (axis == 1) {
+          // Smooth multi-scale floor undulations + visual texture relief (grooves < 0, ridges > 0).
+          float rough = clampf((m.pinning - .5f) * 1.0f, .18f, 1.3f) * (1.f + (1.5f + 4.0f * m.stray) * lean);
+          float k = (smoothNoise(wu * 5.5f, wv * 5.5f, 77u) - .5f) * 1.2f +
+                    (smoothNoise(wu * 16.f, wv * 16.f, 131u) - .5f) * .5f;
+          float texAmp = clampf(.35f + .75f * m.stray, .25f, 1.15f); // mm
+          float mm = k * rough * .45f + tr * texAmp;
+          bump[i] = int8_t(clampf(mm * 40.f, -120.f, 120.f));
+          float gNoise = smoothNoise(wu * 9.f, wv * 9.f, 401u) * .65f +
+                         smoothNoise(wu * 28.f, wv * 28.f, 577u) * .35f;
+          float gVal = 32.f * (1.f + (gNoise - .5f) * .35f + tr * .32f);
+          grip[i] = uint8_t(clampf(gVal, 8.f, 96.f));
+        } else {
+          // Contact line hysteresis makes runs wander, the more so on a slope.
+          float rough = clampf((m.pinning - .5f) * 1.1f, .22f, 1.6f) * (1.f + (3.f + 9.f * m.stray) * lean);
+          float k = (smoothNoise(wu * 22.5f, wv * 22.5f, 77u) - .5f) * 1.5f +
+                    (smoothNoise(wu * 77.5f, wv * 77.5f, 131u) - .5f) * .8f;
+          float texAmp = clampf(.25f + .6f * m.stray, .2f, .9f);
+          bump[i] = int8_t(clampf((k * rough * 1.0f + tr * texAmp) * 40.f, -120.f, 120.f));
+          float g = float(gripAt(m, wu, wv, lean / .3f)) * (1.f + tr * .28f);
+          grip[i] = uint8_t(clampf(g, 4.f, 255.f));
+        }
       }
     if (count < 1)
       return false;
@@ -452,20 +490,21 @@ private:
   }
 
 public:
-  bool linked(int i, int j, float &fall) const {
+  bool linked(int i, int j, float &fall, bool diag = false) const {
     if (!has(j))
       return false;
     float d = depth[j] - depth[i];
+    float sc = diag ? 1.414f : 1.f;
     fall = 0;
     if (axis != 1)
-      return fabsf(d) < .014f;
-    if (fabsf(d) < .010f)
+      return fabsf(d) < .014f * sc;
+    if (fabsf(d) < .010f * sc)
       return true;
     fall = d;
     return sign > 0 && fabsf(d) < .45f;
   }
 
-  // One explicit step. Edges between tiles are handled by World.
+  // One explicit 8-neighbor isotropic step. Edges between tiles are handled by World.
   void step(const FilmParams &P, float *delta, std::vector<Drip> &drips, Rng &rng) {
     if (u1 < u0)
       return;
@@ -477,22 +516,49 @@ public:
     int wet = 0;
     peak = 0;
     float ny = axis == 1 ? float(sign) : 0.f;
+    constexpr float DIAG_D = TC * 1.41421356f;
+    constexpr float W_CARD = 2.f / 3.f;
+    constexpr float W_DIAG = 1.f / 3.f;
     for (int v = b0; v <= b1; v++) {
       const float *row = h + at(0, v), *below = v < b1 ? row + TN : nullptr;
       for (int u = a0; u <= a1; u++) {
+        int i = at(u, v);
+        if (!has(i))
+          continue;
         float here = row[u];
-        for (int k = 0; k < 2; k++) {
-          if (k ? !below : u == a1)
-            continue;
-          if (here + (k ? below[u] : row[u + 1]) < .012f)
-            continue;
-          int i = at(u, v), j = k ? i + TN : i + 1;
+        // Cardinal pairs: +u, +v
+        if (u < a1 && here + row[u + 1] >= .012f) {
           float fall;
-          if (!has(i) || !linked(i, j, fall))
-            continue;
-          float q = exchange(*this, i, v, *this, j, v + k, fall, ny, P, delta, delta);
-          moved += q;
-          peak = fmaxf(peak, q);
+          if (linked(i, i + 1, fall, false)) {
+            float q = exchange(*this, i, v, *this, i + 1, v, fall, ny, P, delta, delta, TC, W_CARD);
+            moved += q;
+            peak = fmaxf(peak, q);
+          }
+        }
+        if (below && here + below[u] >= .012f) {
+          float fall;
+          if (linked(i, i + TN, fall, false)) {
+            float q = exchange(*this, i, v, *this, i + TN, v + 1, fall, ny, P, delta, delta, TC, W_CARD);
+            moved += q;
+            peak = fmaxf(peak, q);
+          }
+        }
+        // Diagonal pairs: (+1, +1), (-1, +1)
+        if (below && u < a1 && here + below[u + 1] >= .012f) {
+          float fall;
+          if (linked(i, i + TN + 1, fall, true)) {
+            float q = exchange(*this, i, v, *this, i + TN + 1, v + 1, fall, ny, P, delta, delta, DIAG_D, W_DIAG);
+            moved += q;
+            peak = fmaxf(peak, q);
+          }
+        }
+        if (below && u > a0 && here + below[u - 1] >= .012f) {
+          float fall;
+          if (linked(i, i + TN - 1, fall, true)) {
+            float q = exchange(*this, i, v, *this, i + TN - 1, v + 1, fall, ny, P, delta, delta, DIAG_D, W_DIAG);
+            moved += q;
+            peak = fmaxf(peak, q);
+          }
         }
       }
     }
@@ -571,9 +637,25 @@ public:
       awake = false;
   }
 
+  // Local wet neighbor support around cell idx (surface tension cohesion at contact line).
+  static float wetSupport(const Tile &D, int idx) {
+    int u = idx % TN, v = idx / TN;
+    float w = 0.f;
+    if (u > 0 && D.h[idx - 1] > .012f) w += 1.f;
+    if (u < TN - 1 && D.h[idx + 1] > .012f) w += 1.f;
+    if (v > 0 && D.h[idx - TN] > .012f) w += 1.f;
+    if (v < TN - 1 && D.h[idx + TN] > .012f) w += 1.f;
+    if (u > 0 && v > 0 && D.h[idx - TN - 1] > .012f) w += .5f;
+    if (u < TN - 1 && v > 0 && D.h[idx - TN + 1] > .012f) w += .5f;
+    if (u > 0 && v < TN - 1 && D.h[idx + TN - 1] > .012f) w += .5f;
+    if (u < TN - 1 && v < TN - 1 && D.h[idx + TN + 1] > .012f) w += .5f;
+    return w * (1.f / 6.f);
+  }
+
   // Moves liquid between two neighbouring cells, possibly of different tiles.
   static float exchange(const Tile &A, int i, int vi, const Tile &B, int j, int vj, float fall,
-                        float ny, const FilmParams &P, float *da, float *db) {
+                        float ny, const FilmParams &P, float *da, float *db,
+                        float dist = TC, float weight = 1.f) {
     float yi = A.heightOf(i, vi), yj = B.heightOf(j, vj);
     float drop = fall != 0.f ? -fall * 4.f : (yi - yj) + (A.h[i] - B.h[j]) * 1e-3f * (ny > 0 ? 1.f : TENSION);
     bool fwd = drop > 0;
@@ -583,11 +665,20 @@ public:
     if (src < .012f)
       return 0;
     const Substrate &m = substrate(D.mat[b]);
-    float jitter = clampf(.72f + .45f * float(hash32(uint32_t(b) * 2654435761u ^ D.id) & 255) / 255.f +
-                              float(D.bump[b]) * .012f, .45f, 1.8f) * float(D.grip[b]) * (1.f / 32.f);
-    float q = filmFlow(src, D.h[b], D.s[b], fabsf(drop), TC, ny > 0 ? 1.f : 0.f,
+    float jitter;
+    if (ny > 0) {
+      // Floors: smooth spatial relief without pixel white noise, plus contact-line cohesion.
+      jitter = clampf(1.f + float(D.bump[b]) * .005f, .65f, 1.45f) * float(D.grip[b]) * (1.f / 32.f);
+      if (D.h[b] < .012f && D.s[b] < .03f) {
+        float ws = wetSupport(D, b);
+        jitter *= clampf(1.40f - 1.35f * ws, .18f, 1.35f);
+      }
+    } else {
+      jitter = clampf(.92f + float(D.bump[b]) * .006f, .55f, 1.6f) * float(D.grip[b]) * (1.f / 32.f);
+    }
+    float q = filmFlow(src, D.h[b], D.s[b], fabsf(drop), dist, ny > 0 ? 1.f : 0.f,
                        m.pinning * jitter, float(S.age[a]) * (1.f / 255.f), P,
-                       clampf(1.f - float(S.bump[a]) * .035f, .45f, 1.9f));
+                       clampf(1.f - float(S.bump[a]) * .018f, .45f, 1.9f)) * weight;
     if (q <= 0)
       return 0;
     (fwd ? da : db)[a] -= q;
@@ -599,6 +690,7 @@ public:
   }
 
   void wick(float dt, int a0, int a1, int b0, int b1, float &moved) {
+    constexpr float RATE_SCALE = (.004f / TC) * (.004f / TC);
     for (int v = b0; v <= b1; v++)
       for (int u = a0; u <= a1; u++) {
         int i = at(u, v);
@@ -612,8 +704,9 @@ public:
           const Substrate &m = substrate(mat[i]);
           if (m.wick <= 0 || fabsf(depth[j] - depth[i]) > .012f)
             continue;
-          float weave = .3f + 1.4f * float(hash32(uint32_t(i) * 31u + uint32_t(k) + id) & 255) / 255.f;
-          float q = wickFlow(s[i], s[j], m.capacity, m.wick * weave, dt);
+          float wu = float(iu * TN + u) * TC, wv = float(iv * TN + v) * TC;
+          float weave = .55f + .9f * smoothNoise(wu * 35.f + float(k) * 7.f, wv * 35.f, 313u ^ id);
+          float q = wickFlow(s[i], s[j], m.capacity, m.wick * weave * RATE_SCALE, dt);
           s[i] -= q;
           s[j] += q;
           moved += fabsf(q) * .3f;

@@ -145,8 +145,70 @@ int main(int argc, char **argv) {
     printf("puddle: %.1f ml covers %.0f cm2, mean %.2f mm\n", after, area, after / area * 10);
     CHECK(area > 60 && area < 600, "area %.0f", area);
     CHECK(fabsf(cx / float(cells) - .3f) < .03f, "drifted to %.3f", cx / float(cells));
+    // Isotropy check: diagonal vs cardinal radius ratio should stay close to 1.0.
+    float card = 0, diag = 0;
+    for (auto &t : s.tiles)
+      for (int v = 0; v < TN; v++)
+        for (int u = 0; u < TN; u++)
+          if (t->has(Tile::at(u, v)) && t->h[Tile::at(u, v)] > .05f) {
+            V3 p = t->worldOf(u, v);
+            float dx = p.x - .3f, dz = p.z - .2f, r = sqrtf(dx * dx + dz * dz);
+            if (r < .02f)
+              continue;
+            float ax = fabsf(dx) / r, az = fabsf(dz) / r;
+            if (ax > .96f || az > .96f) card = fmaxf(card, r);
+            if (fabsf(ax - az) < .08f) diag = fmaxf(diag, r);
+          }
+    float ratio = card > 0 ? diag / card : 0.f;
+    printf("isotropy: card=%.3f m diag=%.3f m ratio=%.2f\n", card, diag, ratio);
+    CHECK(ratio > .85f && ratio < 1.15f, "puddle not isotropic: ratio=%.2f", ratio);
     if (!out.empty())
       dumpTiles(s, 1, 0, 0, .8f, .6f, out + "/puddle.ppm");
+  }
+  { // Visual-guided flow: a dark groove in texture relief channels blood further along x than z.
+    Sim s;
+    auto triUV = [&](V3 p, V3 q, V3 r, V3 out, uint8_t mat, uint16_t tex) {
+      SurfTri t{};
+      t.p[0] = p, t.p[1] = q, t.p[2] = r;
+      t.n = unit(cross(q - p, r - p));
+      if (dot(t.n, out) < 0)
+        t.n = -t.n;
+      for (int k = 0; k < 3; k++) {
+        t.uv[k][0] = (t.p[k].x + .5f);
+        t.uv[k][1] = (t.p[k].z + .5f);
+      }
+      t.mat = mat;
+      t.tex = tex;
+      s.world.add(t);
+    };
+    triUV({-1, 0, -1}, {1, 0, -1}, {1, 0, 1}, {0, 1, 0}, S_CONCRETE, 1);
+    triUV({-1, 0, -1}, {1, 0, 1}, {-1, 0, 1}, {0, 1, 0}, S_CONCRETE, 1);
+    s.world.texReliefs.resize(2);
+    SurfaceDb::TexRelief &tr = s.world.texReliefs[1];
+    tr.w = 64, tr.h = 64;
+    tr.height.assign(64 * 64, 60);
+    for (int y = 0; y < 64; y++)
+      if (abs(y - 32) <= 1)
+        for (int x = 0; x < 64; x++)
+          tr.height[size_t(y) * 64 + size_t(x)] = -120; // dark horizontal groove (~4.7 cm) at z = 0
+    for (int k = 0; k < 60 * 20; k++) {
+      if (k < 600 && k % 6 == 0)
+        s.emit({{s.rng.gauss() * .002f, .03f, s.rng.gauss() * .002f}, {0, -.2f, 0}, .0045f, 0, 0, 0, 0, 0});
+      s.step(1 / 60.f);
+    }
+    float rx = 0, rz = 0;
+    for (auto &t : s.tiles)
+      for (int v = 0; v < TN; v++)
+        for (int u = 0; u < TN; u++)
+          if (t->has(Tile::at(u, v)) && t->h[Tile::at(u, v)] + t->s[Tile::at(u, v)] > .03f) {
+            V3 p = t->worldOf(u, v);
+            rx = fmaxf(rx, fabsf(p.x));
+            rz = fmaxf(rz, fabsf(p.z));
+          }
+    printf("groove: extent x=%.3f m (along groove) vs z=%.3f m (across)\n", rx, rz);
+    CHECK(rx > rz * 1.15f, "blood did not channel along groove: x=%.3f z=%.3f", rx, rz);
+    if (!out.empty())
+      dumpTiles(s, 1, -.35f, -.35f, .35f, .35f, out + "/groove.ppm");
   }
   { // On a slope the same volume runs downhill.
     Sim s;
@@ -226,16 +288,18 @@ int main(int argc, char **argv) {
       CHECK(fabsf(after - before) < before * .05f, "material %d viscosity %.2f adhesion %.1f: %.2f -> %.2f ml", mat,
             double(viscosity), double(adhesion), double(before), double(after));
       Runs r;
-      std::vector<float> line(200, 0.f);
+      const int lw = int(.80f / TC) + 1;
+      const int xOff = int(.24f / TC);
+      std::vector<float> line(size_t(lw), 0.f);
       for (auto &t : s.tiles)
         for (int v = 0; v < TN && t->axis == 2; v++)
           for (int u = 0; u < TN; u++) {
-            int i = Tile::at(u, v), x = t->iu * TN + u + 60;
+            int i = Tile::at(u, v), x = t->iu * TN + u + xOff;
             if (!t->has(i) || t->h[i] + t->s[i] < .03f)
               continue;
             r.area += CELL_MM2 * .01f;
             r.low = fminf(r.low, t->worldOf(u, v).y);
-            if (t->iv * TN + v == int(1.08f / TC) && x >= 0 && x < 200)
+            if (t->iv * TN + v == int(1.08f / TC) && x >= 0 && x < lw)
               line[size_t(x)] = 1;
           }
       for (size_t x = 1; x < line.size(); x++)

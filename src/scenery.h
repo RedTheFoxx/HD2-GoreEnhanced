@@ -64,18 +64,175 @@ struct Scenery {
     }
     return nullptr;
   }
-  uint16_t textureId(engine::Material *m) {
+  static float rgb565Lum(uint16_t c) {
+    float r = float((c >> 11) & 31) * (1.f / 31.f);
+    float g = float((c >> 5) & 63) * (1.f / 63.f);
+    float b = float(c & 31) * (1.f / 31.f);
+    return .299f * r + .587f * g + .114f * b;
+  }
+  static void extractTextureRelief(IDirect3DTexture9 *tex, SurfaceDb::TexRelief &out) {
+    if (!tex)
+      return;
+    DWORD levels = tex->GetLevelCount();
+    if (!levels)
+      return;
+    UINT lvl = 0;
+    D3DSURFACE_DESC desc{};
+    for (UINT i = 0; i < levels; i++) {
+      if (FAILED(tex->GetLevelDesc(i, &desc)))
+        return;
+      lvl = i;
+      if (desc.Width <= 128 && desc.Height <= 128)
+        break;
+    }
+    if (desc.Width < 2 || desc.Height < 2 || desc.Width > 2048 || desc.Height > 2048)
+      return;
+    D3DFORMAT fmt = desc.Format;
+    bool dxt1 = fmt == D3DFMT_DXT1, dxt35 = fmt == D3DFMT_DXT3 || fmt == D3DFMT_DXT5;
+    bool okFmt = dxt1 || dxt35 || fmt == D3DFMT_A8R8G8B8 || fmt == D3DFMT_X8R8G8B8 ||
+                 fmt == D3DFMT_R8G8B8 || fmt == D3DFMT_R5G6B5 || fmt == D3DFMT_A1R5G5B5 ||
+                 fmt == D3DFMT_X1R5G5B5 || fmt == D3DFMT_A4R4G4B4;
+    if (!okFmt)
+      return;
+    D3DLOCKED_RECT lr{};
+    if (FAILED(tex->LockRect(lvl, &lr, nullptr, D3DLOCK_READONLY)) || !lr.pBits)
+      return;
+    const int W = int(desc.Width), H = int(desc.Height);
+    std::vector<float> lum(size_t(W) * size_t(H), .5f);
+    const uint8_t *bits = (const uint8_t *)lr.pBits;
+    if (dxt1 || dxt35) {
+      int bw = (W + 3) / 4, bh = (H + 3) / 4;
+      int bstride = dxt1 ? 8 : 16;
+      int coff = dxt1 ? 0 : 8;
+      for (int by = 0; by < bh; by++) {
+        const uint8_t *brow = bits + size_t(by) * size_t(lr.Pitch);
+        for (int bx = 0; bx < bw; bx++) {
+          const uint8_t *blk = brow + size_t(bx) * size_t(bstride) + coff;
+          uint16_t c0 = uint16_t(blk[0] | (blk[1] << 8));
+          uint16_t c1 = uint16_t(blk[2] | (blk[3] << 8));
+          uint32_t idx = uint32_t(blk[4]) | (uint32_t(blk[5]) << 8) |
+                         (uint32_t(blk[6]) << 16) | (uint32_t(blk[7]) << 24);
+          float l0 = rgb565Lum(c0), l1 = rgb565Lum(c1);
+          float pal[4];
+          pal[0] = l0;
+          pal[1] = l1;
+          if (c0 > c1 || dxt35) {
+            pal[2] = (2.f * l0 + l1) * (1.f / 3.f);
+            pal[3] = (l0 + 2.f * l1) * (1.f / 3.f);
+          } else {
+            pal[2] = .5f * (l0 + l1);
+            pal[3] = .5f * (l0 + l1);
+          }
+          for (int py = 0; py < 4; py++) {
+            int y = by * 4 + py;
+            if (y >= H)
+              break;
+            for (int px = 0; px < 4; px++) {
+              int x = bx * 4 + px;
+              if (x < W)
+                lum[size_t(y) * size_t(W) + size_t(x)] = pal[(idx >> ((py * 4 + px) * 2)) & 3];
+            }
+          }
+        }
+      }
+    } else {
+      for (int y = 0; y < H; y++) {
+        const uint8_t *row = bits + size_t(y) * size_t(lr.Pitch);
+        for (int x = 0; x < W; x++) {
+          float r = .5f, g = .5f, b = .5f;
+          if (fmt == D3DFMT_A8R8G8B8 || fmt == D3DFMT_X8R8G8B8) {
+            b = float(row[x * 4 + 0]) * (1.f / 255.f);
+            g = float(row[x * 4 + 1]) * (1.f / 255.f);
+            r = float(row[x * 4 + 2]) * (1.f / 255.f);
+          } else if (fmt == D3DFMT_R8G8B8) {
+            b = float(row[x * 3 + 0]) * (1.f / 255.f);
+            g = float(row[x * 3 + 1]) * (1.f / 255.f);
+            r = float(row[x * 3 + 2]) * (1.f / 255.f);
+          } else if (fmt == D3DFMT_R5G6B5) {
+            uint16_t c;
+            memcpy(&c, row + x * 2, 2);
+            lum[size_t(y) * size_t(W) + size_t(x)] = rgb565Lum(c);
+            continue;
+          } else if (fmt == D3DFMT_A1R5G5B5 || fmt == D3DFMT_X1R5G5B5) {
+            uint16_t c;
+            memcpy(&c, row + x * 2, 2);
+            r = float((c >> 10) & 31) * (1.f / 31.f);
+            g = float((c >> 5) & 31) * (1.f / 31.f);
+            b = float(c & 31) * (1.f / 31.f);
+          } else if (fmt == D3DFMT_A4R4G4B4) {
+            uint16_t c;
+            memcpy(&c, row + x * 2, 2);
+            r = float((c >> 8) & 15) * (1.f / 15.f);
+            g = float((c >> 4) & 15) * (1.f / 15.f);
+            b = float(c & 15) * (1.f / 15.f);
+          }
+          lum[size_t(y) * size_t(W) + size_t(x)] = .299f * r + .587f * g + .114f * b;
+        }
+      }
+    }
+    tex->UnlockRect(lvl);
+    // 3x3 wrap smooth vs 9-tap separable wrap box blur -> relative height [-1, 1].
+    std::vector<float> smooth(size_t(W) * size_t(H)), tmp(size_t(W) * size_t(H)),
+        mean(size_t(W) * size_t(H));
+    auto wrap = [](int a, int n) {
+      a %= n;
+      return a < 0 ? a + n : a;
+    };
+    for (int y = 0; y < H; y++)
+      for (int x = 0; x < W; x++) {
+        float s = 0.f;
+        for (int dy = -1; dy <= 1; dy++) {
+          int yy = wrap(y + dy, H);
+          for (int dx = -1; dx <= 1; dx++)
+            s += lum[size_t(yy) * size_t(W) + size_t(wrap(x + dx, W))];
+        }
+        smooth[size_t(y) * size_t(W) + size_t(x)] = s * (1.f / 9.f);
+      }
+    for (int y = 0; y < H; y++) {
+      const float *row = &lum[size_t(y) * size_t(W)];
+      for (int x = 0; x < W; x++) {
+        float s = 0.f;
+        for (int k = -4; k <= 4; k++)
+          s += row[wrap(x + k, W)];
+        tmp[size_t(y) * size_t(W) + size_t(x)] = s * (1.f / 9.f);
+      }
+    }
+    out.w = uint16_t(W);
+    out.h = uint16_t(H);
+    out.height.resize(size_t(W) * size_t(H));
+    for (int y = 0; y < H; y++)
+      for (int x = 0; x < W; x++) {
+        float s = 0.f;
+        for (int k = -4; k <= 4; k++)
+          s += tmp[size_t(wrap(y + k, H)) * size_t(W) + size_t(x)];
+        float m = s * (1.f / 9.f);
+        size_t i = size_t(y) * size_t(W) + size_t(x);
+        mean[i] = m;
+        float rel = clampf((smooth[i] - m) / (m + .15f) * 2.2f, -1.f, 1.f);
+        out.height[i] = int8_t(rel * 127.f);
+      }
+  }
+  uint16_t textureId(engine::Material *m, SurfaceDb *db = nullptr) {
     void *t = engine::textureOf(m);
     auto it = textureIndex.find(t);
-    if (it != textureIndex.end())
-      return it->second;
-    TextureRef r;
-    r.key = t;
-    if (t && core::readable(t, 0x20))
-      r.tex = unwrap(at<void *>(t, 8));
-    uint16_t id = uint16_t(textures.size());
-    textures.push_back(r);
-    textureIndex[t] = id;
+    uint16_t id;
+    if (it != textureIndex.end()) {
+      id = it->second;
+    } else {
+      TextureRef r;
+      r.key = t;
+      if (t && core::readable(t, 0x20))
+        r.tex = unwrap(at<void *>(t, 8));
+      id = uint16_t(textures.size());
+      textures.push_back(r);
+      textureIndex[t] = id;
+    }
+    if (db) {
+      if (db->texReliefs.size() <= id)
+        db->texReliefs.resize(size_t(id) + 1);
+      if (db->texReliefs[id].height.empty() && textures[id].tex)
+        extractTextureRelief(textures[id].tex, db->texReliefs[id]);
+    }
     return id;
   }
 
@@ -311,7 +468,7 @@ struct Scenery {
       std::vector<uint16_t> idx(g->triangles * 3);
       memcpy(idx.data(), ip, idx.size() * 2);
       ib->Unlock();
-      uint16_t tex = textureId(g->material);
+      uint16_t tex = textureId(g->material, &sim.world);
       uint8_t byName = substrateOfName(textureName(g->material->texture));
       for (size_t i = 0; i + 2 < idx.size(); i += 3) {
         SurfTri t{};

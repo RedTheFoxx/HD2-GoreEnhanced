@@ -886,7 +886,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI() {
   gSim.cfg.clotting = float(core::iniInt(L"ClottingSpeed", 100, 0, 2000)) / 100.f;
   gSim.film.setViscosity(float(core::iniInt(L"Viscosity", 100, 25, 1000)) / 100.f);
   gSim.film.contact = float(core::iniInt(L"Adhesion", 100, 0, 400)) / 100.f;
-  gSim.cfg.maxTiles = core::iniInt(L"MaxTiles", 512, 64, 1500);
+  gSim.cfg.maxTiles = core::iniInt(L"MaxTiles", 768, 64, 2000);
   gSim.cfg.maxDrops = core::iniInt(L"MaxDrops", 3000, 200, 10000);
   gSim.cfg.maxBodies = core::iniInt(L"MaxBodies", 24, 2, 64);
   gScene.verbose = gVerbose;
