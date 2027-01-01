@@ -71,7 +71,7 @@ struct Body {
   Circulation blood;
   std::vector<Wound> wounds;
   std::vector<uint32_t> px;
-  bool dirty = false, posed = false, gone = false;
+  bool dirty = false, posed = false, gone = false, player = false;
   double touched = 0, uploaded = 0;
   float ageClock = 0, soakClock = 0;
 
@@ -81,6 +81,23 @@ struct Body {
     h.assign(c, 0.f), s.assign(c, 0.f), age.assign(c, 0), state.assign(c, 0);
     active.clear(), stained.clear(), damp.clear(), wounds.clear();
     px.assign(size_t(Atlas::SIZE) * Atlas::SIZE, 0);
+    dirty = true;
+  }
+  void clearBlood() {
+    std::fill(h.begin(), h.end(), 0.f);
+    std::fill(s.begin(), s.end(), 0.f);
+    std::fill(age.begin(), age.end(), uint8_t(0));
+    std::fill(state.begin(), state.end(), uint8_t(0));
+    active.clear(), stained.clear(), damp.clear(), wounds.clear();
+    std::fill(px.begin(), px.end(), uint32_t(0));
+    blood.volume = blood.initial;
+    blood.rate = 78.f;
+    blood.mean = 93.f;
+    blood.dead = false;
+    blood.deadFor = 0.f;
+    ageClock = 0.f;
+    soakClock = 0.f;
+    uploaded = 0;
     dirty = true;
   }
   float cellMl() const { return atlas->cell * atlas->cell * 1e3f; } // ml per mm

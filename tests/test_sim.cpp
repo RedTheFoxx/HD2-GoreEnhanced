@@ -456,6 +456,112 @@ int main(int argc, char **argv) {
     printf("mist: live %zu puffs (drag %.2f -> %.2f m/s), ragdoll ok, disabled ok\n",
            liveMists, double(v0), double(v1));
   }
+  { // Player character: emits droplets and mist on every bullet hit, never arterial wounds or jets,
+    // stains behave normally, and switching control to an already-wounded body suppresses jets.
+    Sim s;
+    room(s, 0, S_CONCRETE, S_PLASTER);
+    Body *b = addBody(s, atlas, in, identity());
+    b->player = true;
+    s.rng.s = 24680;
+    const int testZones[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    size_t minDrops = 1 << 20;
+    float maxPlayerV = 0.f;
+    for (int z : testZones) {
+      b->wounds.clear();
+      b->blood.volume = b->blood.initial;
+      s.drops.clear();
+      s.mists.clear();
+      s.hit({b->id, {.02f, 1.3f, -.2f}, {0, 0, 1}, 50, 0, z, false});
+      CHECK(!s.drops.empty(), "player hit in zone %d emitted no droplets", z);
+      CHECK(!s.mists.empty(), "player hit in zone %d emitted no mist", z);
+      if (s.drops.size() < minDrops)
+        minDrops = s.drops.size();
+      for (const Drop &d : s.drops)
+        maxPlayerV = fmaxf(maxPlayerV, len(d.v));
+      for (const Wound &w : b->wounds) {
+        CHECK(w.vessel != ARTERIAL, "player zone %d opened arterial wound", z);
+        CHECK(w.jet == 0.f, "player zone %d has jet=%.3f", z, double(w.jet));
+      }
+      for (int k = 0; k < 120; k++) {
+        s.step(1 / 60.f);
+        for (const Drop &d : s.drops)
+          CHECK(d.strand == 0, "player zone %d emitted jet strand %u", z, d.strand);
+      }
+    }
+    CHECK(maxPlayerV < 6.f, "player max droplet speed %.2f too high", double(maxPlayerV));
+    CHECK(s.volumeOnBodies() > 0.f && !b->stained.empty(), "player body stains did not develop");
+
+    // Pre-existing arterial wound stops jetting as soon as the player takes control.
+    Body *sq = addBody(s, atlas, in, identity());
+    sq->player = false;
+    bool gotArt = false;
+    for (int i = 0; i < 40 && !gotArt; i++) {
+      sq->wounds.clear();
+      sq->blood.volume = sq->blood.initial;
+      sq->blood.dead = false;
+      sq->blood.mean = 93.f;
+      s.hit({sq->id, {.02f, 1.3f, -.2f}, {0, 0, 1}, 50, 0, 1, false});
+      for (const Wound &w : sq->wounds)
+        if (w.vessel == ARTERIAL)
+          gotArt = true;
+    }
+    CHECK(gotArt, "could not open arterial wound before switching to player");
+    sq->player = true;
+    s.drops.clear();
+    for (int k = 0; k < 120; k++) {
+      s.step(1 / 60.f);
+      for (const Drop &d : s.drops)
+        if (d.body == sq->id)
+          CHECK(d.strand == 0, "switched-to player emitted jet strand %u", d.strand);
+    }
+    printf("player: min %zu drops/hit (max %.1f m/s), 0 arterial wounds, 0 jets (incl. switch)\n",
+           minDrops, double(maxPlayerV));
+  }
+  { // Medkit clearBlood() wipes stains, film, soaked blood, wounds, and GPU pixels cleanly.
+    Sim s;
+    room(s, 0, S_CONCRETE, S_PLASTER);
+    Body *b = addBody(s, atlas, in, identity());
+    b->player = true;
+    b->blood.initial = b->blood.volume = 5000.f;
+    b->uploaded = 123.0;
+    s.rng.s = 13579;
+    s.hit({b->id, {.02f, 1.3f, -.2f}, {0, 0, 1}, 50, 0, 0, false});
+    for (int k = 0; k < 60; k++)
+      s.step(1 / 60.f);
+    b->encode();
+    bool hadPx = false;
+    for (uint32_t v : b->px)
+      if (v) {
+        hadPx = true;
+        break;
+      }
+    CHECK(hadPx && s.volumeOnBodies() > 0.f && !b->wounds.empty(), "body was not bloodied before clear");
+
+    b->clearBlood();
+    CHECK(b->wounds.empty() && b->active.empty() && b->stained.empty() && b->damp.empty(),
+          "lists not empty after clearBlood");
+    CHECK(b->blood.volume == b->blood.initial, "blood volume not restored");
+    CHECK(b->dirty && b->uploaded == 0.0, "body not marked for immediate re-upload");
+    for (size_t i = 0; i < b->h.size(); i++)
+      CHECK(b->h[i] == 0.f && b->s[i] == 0.f && b->age[i] == 0 && b->state[i] == 0,
+            "nonzero body cell %zu after clearBlood", i);
+    for (uint32_t v : b->px)
+      CHECK(v == 0u, "nonzero px after clearBlood");
+
+    for (int k = 0; k < 120; k++)
+      s.step(1 / 60.f);
+    b->encode();
+    CHECK(s.volumeOnBodies() == 0.f, "blood reappeared after clearBlood");
+    for (uint32_t v : b->px)
+      CHECK(v == 0u, "px reappeared after clearBlood");
+
+    // Subsequent hits bleed and stain normally again.
+    s.hit({b->id, {.02f, 1.3f, -.2f}, {0, 0, 1}, 50, 0, 0, false});
+    for (int k = 0; k < 30; k++)
+      s.step(1 / 60.f);
+    CHECK(s.volumeOnBodies() > 0.f && !b->wounds.empty(), "body did not bleed again after clearBlood");
+    printf("medkit clear: all stains/wounds/px wiped, stays clean, re-bleeds ok\n");
+  }
   { // Circulation: pressure falls with volume and the pulse is visible.
     Circulation c;
     float lo = 1e9f, hi = 0;

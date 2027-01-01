@@ -23,6 +23,7 @@ constexpr uintptr_t kRestoreSite = 0x78bc95;
 constexpr uintptr_t kResetActorsSlot = 0x8100d4; // -> 0x4762F0, thiscall, ret 4
 constexpr uintptr_t kResetActors = 0x4762f0;
 constexpr uintptr_t kModeFlags = 0x982100;        // 7 = local single player
+constexpr uintptr_t kLocalPlayerId = 0x982104;
 constexpr uintptr_t kCollision = 0x8cb480;        // collision world object
 constexpr uintptr_t kCollisionHeader = 0x8cb864;  // loaded tree.klz header
 
@@ -45,6 +46,7 @@ constexpr size_t fWorld = 0x40, fFlags = 0xe0, fUserData = 0xec, fKind = 0xf8, f
 // Human actor
 constexpr size_t aId = 0x10, aType = 0x18, aFrame = 0x20, aBody = 0xb0, aHealth = 0xec,
                  aSide = 0x19c;
+constexpr size_t bController = 0x48; // offset inside aBody; 1 = player-controlled in SP
 constexpr int kActorHuman = 3;
 
 extern uint8_t *ls; // LS3DF.dll base
@@ -129,6 +131,16 @@ inline void *actorOf(void *frame) {
     return nullptr;
   void *a = at<void *>(u, 0);
   return a && core::readable(a, 0x200) && at<void *>(a, aFrame) == frame ? a : nullptr;
+}
+inline bool isPlayer(void *actor) {
+  if (!actor || !core::readable(actor, 0x200))
+    return false;
+  void *body = at<void *>(actor, aBody);
+  if (!body || !core::readable(body, 0x50))
+    return false;
+  if ((*(uint32_t *)kModeFlags & 7) == 7)
+    return at<int>(body, bController) == 1;
+  return at<uint32_t>(actor, aId) == *(uint32_t *)kLocalPlayerId;
 }
 inline void *textureOf(Material *m) {
   if (!m)

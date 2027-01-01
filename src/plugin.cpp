@@ -33,6 +33,7 @@ struct Link {
   const Atlas *atlas = nullptr;
   int health = 1 << 30;
   bool dead = false;
+  bool player = false, bandaged = false, cleanse = false;
   double touched = 0;
 };
 static std::vector<std::unique_ptr<Link>> gLinks;
@@ -44,12 +45,13 @@ struct PoseUpdate {
   uint32_t body;
   std::vector<SkinVertex> skin;
   M4 world;
-  bool dead, bandaged;
+  bool dead, player = false;
 };
 struct NewBody {
   uint32_t id;
   AtlasInput input;
   uint32_t hash;
+  bool player = false;
 };
 static struct {
   HANDLE wake = nullptr;
@@ -102,6 +104,7 @@ static void workOnce() {
     }
     auto body = std::make_unique<Body>();
     body->id = n.id;
+    body->player = n.player;
     body->init(atlas);
     body->blood.initial = body->blood.volume = gSim.rng.range(4700, 5600);
     body->blood.heartStops = gSim.rng.range(4, 11);
@@ -118,10 +121,8 @@ static void workOnce() {
       for (size_t i = 0; i < p.size(); i++)
         p[i] = u.skin[i].p, n[i] = u.skin[i].n;
       b->pose(p.data(), n.data(), u.world);
+      b->player = u.player;
       b->blood.dead = u.dead;
-      if (u.bandaged)
-        for (Wound &w : b->wounds)
-          w.age += 1200;
     }
   for (const HitEvent &e : gWork.hits)
     gSim.hit(e);
@@ -262,13 +263,16 @@ static Link *attach(void *actor) {
     return nullptr;
   if (Link *l = linkOf(v)) {
     l->actor = actor;
+    l->player = isPlayer(actor);
     return l;
   }
   auto l = std::make_unique<Link>();
   l->visual = v, l->vtbl = at<void *>(v, 0), l->frame = frame, l->actor = actor;
   l->name = nameOf(v);
   l->health = at<int>(actor, aHealth);
+  l->player = isPlayer(actor);
   NewBody n;
+  n.player = l->player;
   if (!readMesh(v, n.input, l->groupTex)) {
     core::log("[body] %s: unsupported mesh", l->name.c_str());
     return nullptr;
@@ -472,9 +476,36 @@ static void exchange(IDirect3DDevice9 *d) {
     }
     bool actorOk = core::readable(l.actor, 0x200) && at<void *>(l.actor, aFrame) == l.frame;
     int hp = actorOk ? at<int>(l.actor, aHealth) : 0;
-    bool bandaged = hp > l.health && hp > 0;
-    l.health = hp;
-    l.dead = hp <= 0;
+    bool healed = actorOk && hp > l.health && hp > 0;
+    if (actorOk)
+      l.health = hp;
+    l.dead = !actorOk || hp <= 0;
+    l.player = actorOk && isPlayer(l.actor);
+    if (healed) {
+      if (l.player) {
+        l.cleanse = true;
+        gEvents.erase(std::remove_if(gEvents.begin(), gEvents.end(),
+                                     [&](const HitEvent &e) { return e.body == l.bodyId; }),
+                      gEvents.end());
+      } else {
+        l.bandaged = true;
+      }
+    }
+    if (Body *b = gSim.body(l.bodyId)) {
+      b->player = l.player;
+      b->blood.dead = l.dead;
+      if (l.cleanse) {
+        b->clearBlood();
+        l.cleanse = false;
+        l.bandaged = false;
+        if (gVerbose)
+          core::log("[body] %s: medkit cleared blood", l.name.c_str());
+      } else if (l.bandaged) {
+        for (Wound &w : b->wounds)
+          w.age += 1200;
+        l.bandaged = false;
+      }
+    }
     if (l.lastLod != 0)
       askPose(l);
     if (!shown(l.visual)) { // taken off the scene: neither bleeds nor stops drops
@@ -486,11 +517,9 @@ static void exchange(IDirect3DDevice9 *d) {
       u.body = l.bodyId;
       u.skin = l.skin;
       u.world = worldMatrix(l.visual);
-      u.dead = l.dead, u.bandaged = bandaged;
+      u.dead = l.dead, u.player = l.player;
       gWork.poses.push_back(std::move(u));
       l.fresh = false;
-    } else if (Body *b = gSim.body(l.bodyId)) {
-      b->blood.dead = l.dead;
     }
     i++;
   }
@@ -551,7 +580,7 @@ static void exchange(IDirect3DDevice9 *d) {
     int bodies = 3;
     for (size_t k = 0; k < gSim.bodies.size() && bodies; k++) {
       Body &b = *gSim.bodies[(nextBody + k) % gSim.bodies.size()];
-      if (b.dirty && now - b.uploaded > .04) {
+      if (b.dirty && (b.uploaded == 0 || now - b.uploaded > .04)) {
         b.uploaded = now;
         gRender.uploadBody(d, b);
         b.dirty = false;

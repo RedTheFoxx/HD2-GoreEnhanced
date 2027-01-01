@@ -14,7 +14,12 @@ réel, sur les corps comme sur le décor.
   comme le cou, le haut des bras ou les cuisses) giclent au rythme du pouls et
   projettent un jet à l'impact ; les autres blessures projettent beaucoup moins
   de gouttelettes et moins loin. Les balles dégagent aussi une brume de sang
-  discrète à l'impact, sur les ennemis comme sur les cadavres.
+  discrète à l'impact, sur les ennemis comme sur les cadavres. Le personnage
+  contrôlé par le joueur n'émet jamais de jet continu (seulement des
+  gouttelettes et de la brume à chaque impact de balle), mais ses taches
+  évoluent normalement.
+- **Trousse de soin** : utiliser une trousse de soin efface complètement toutes
+  les traces de sang sur le personnage contrôlé par le joueur.
 - **Écoulement** : sur le décor, un film liquide par cellules de 4 mm suit la
   pente et le relief réels du terrain, coule le long des murs, goutte, forme
   des flaques et est absorbé selon le matériau. Sur une paroi il se divise en

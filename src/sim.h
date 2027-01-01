@@ -145,7 +145,7 @@ struct Sim {
     float r = rng.unit();
     Wound w{};
     w.tri = h.tri, w.b0 = h.b0, w.b1 = h.b1;
-    float art = ART[zone] * (e.kind == 1 ? (zone == 1 ? 2.f : .7f) : 1.f) * scale;
+    float art = b.player ? 0.f : ART[zone] * (e.kind == 1 ? (zone == 1 ? 2.f : .7f) : 1.f) * scale;
     w.vessel = r < art ? ARTERIAL : r < art + .55f ? VENOUS : CAPILLARY;
     w.flow = w.vessel == ARTERIAL ? rng.range(8.f, 20.f)
              : w.vessel == VENOUS ? rng.range(.9f, 2.8f)
@@ -160,7 +160,7 @@ struct Sim {
 
     V3 p = b.at(h.tri, h.b0, h.b1), n = b.normalAt(h.tri, h.b0, h.b1);
     int tx = b.atlas->find(h.tri, h.b0, h.b1);
-    bool artJet = w.vessel == ARTERIAL && b.blood.arterial() >= 25.f;
+    bool artJet = !b.player && w.vessel == ARTERIAL && b.blood.arterial() >= 25.f;
     float burst, airShare;
     if (artJet) {
       burst = (exit ? rng.range(2.5f, 6.f) : rng.range(.6f, 1.6f)) * scale * cfg.amount;
@@ -300,7 +300,8 @@ struct Sim {
     float left = clampf((.45f - c.lost()) / .30f, 0, 1);
     for (Wound &w : b.wounds) {
       w.age += dt;
-      float tau = w.vessel == ARTERIAL ? 420.f : w.vessel == VENOUS ? 210.f : 70.f;
+      bool arterial = !b.player && w.vessel == ARTERIAL;
+      float tau = arterial ? 420.f : w.vessel == VENOUS ? 210.f : 70.f;
       w.clot = 1 - expf(-w.age * cfg.clotting / tau);
       float open = 1 - w.clot;
       if (open < .03f || c.volume < 1200)
@@ -309,15 +310,16 @@ struct Sim {
       // Blood standing above the wound keeps draining it, heart or not.
       float column = clampf(top - p.y, 0, height) * 78.f * .22f * left; // mmHg
       float q;
-      if (w.vessel == ARTERIAL)
+      if (arterial)
         q = sqrtf((c.arterial() + column * .5f) / 93.f);
       else
         q = sqrtf(((c.dead ? 0.f : 6.f + 4.f * c.beat) * clampf(c.mean / 60.f, 0, 1) + column) / 10.f) * .8f;
-      float ml = w.flow * q * open * dt;
+      float flow = (b.player && w.vessel == ARTERIAL) ? fminf(w.flow, 2.8f * cfg.amount) : w.flow;
+      float ml = flow * q * open * dt;
       if (ml <= 0)
         continue;
       lose(b, ml);
-      float jet = w.jet * clampf((c.arterial() - 22.f) / 40.f, 0, 1) * (.35f + .65f * open);
+      float jet = b.player ? 0.f : w.jet * clampf((c.arterial() - 22.f) / 40.f, 0, 1) * (.35f + .65f * open);
       if (jet > .02f) {
         w.debt += ml * jet;
         ml *= 1 - jet;
