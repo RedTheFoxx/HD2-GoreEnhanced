@@ -1,6 +1,7 @@
 #include "render.h"
 #include "core.h"
 #include "shaders.inc"
+#include <algorithm>
 
 template <class T> static void drop(T *&p) {
   if (p)
@@ -63,6 +64,7 @@ bool Renderer::ready(IDirect3DDevice9 *d) {
   need(d->CreatePixelShader(psMultiply, &psMul), "blood shader");
   need(d->CreatePixelShader(psSpecular, &psSpec), "reflection shader");
   need(d->CreatePixelShader(psDrop, &psDrp), "drop shader");
+  need(d->CreatePixelShader(psMist, &psMst), "mist shader");
   if (gate)
     *gate |= 2;
   static const D3DVERTEXELEMENT9 surf[] = {
@@ -134,7 +136,7 @@ void Renderer::releaseBody(Body *b) {
 void Renderer::releaseAll() {
   while (!bodyGpu.empty())
     releaseBody(bodyGpu.begin()->first);
-  drop(vsSurf), drop(vsDrp), drop(psMul), drop(psSpec), drop(psDrp);
+  drop(vsSurf), drop(vsDrp), drop(psMul), drop(psSpec), drop(psDrp), drop(psMst);
   drop(declSurf), drop(declDrop), drop(noise);
   dev = nullptr;
 }
@@ -284,8 +286,9 @@ void Renderer::setLights(const LightSet &l) {
 
 void Renderer::draw(IDirect3DDevice9 *d, const std::vector<Tile *> &tiles,
                     const std::vector<BodyView> &bodies, const std::vector<Drop> &drops,
-                    const std::vector<TextureRef> &textures, const LightSet &dropLight,
-                    const LightSet &(*tileLight)(Tile &), bool (*tileMatrix)(Tile &, M4 &)) {
+                    const std::vector<Mist> &mists, const std::vector<TextureRef> &textures,
+                    const LightSet &dropLight, const LightSet &(*tileLight)(Tile &),
+                    bool (*tileMatrix)(Tile &, M4 &)) {
   if (!ready(d))
     return;
   M4 view, proj;
@@ -428,10 +431,72 @@ void Renderer::draw(IDirect3DDevice9 *d, const std::vector<Tile *> &tiles,
       }
     }
   }
+  if (!mists.empty())
+    drawMist(mists, dropLight, eye);
   if (!drops.empty())
     drawDrops(drops, dropLight, eye);
   saved->Apply();
   saved->Release();
+}
+
+void Renderer::drawMist(const std::vector<Mist> &mists, const LightSet &l, V3 eye) {
+  mistOrder.resize(mists.size());
+  for (size_t i = 0; i < mists.size(); i++)
+    mistOrder[i] = i;
+  std::sort(mistOrder.begin(), mistOrder.end(), [&](size_t a, size_t b) {
+    return len2(mists[a].p - eye) > len2(mists[b].p - eye);
+  });
+  dropVerts.clear();
+  auto c8 = [](float v) { return uint32_t(clampf(v, 0, 1) * 255.f); };
+  for (size_t idx : mistOrder) {
+    const Mist &m = mists[idx];
+    float t = clampf(m.age / fmaxf(m.life, 1e-4f), 0.f, 1.f);
+    float rad = lerpf(m.r0, m.r1, 1.f - (1.f - t) * (1.f - t));
+    float dist = len(m.p - eye);
+    float nearFade = clampf((dist - .15f) / .30f, 0.f, 1.f);
+    float env = clampf(t / .08f, 0.f, 1.f) * powf(1.f - t, 1.7f);
+    float a = m.alpha * env * nearFade;
+    if (a < .005f)
+      continue;
+    V3 light{l.ambient[0], l.ambient[1], l.ambient[2]};
+    for (int k = 0; k < 4; k++) {
+      V3 L{l.pos[k][0], l.pos[k][1], l.pos[k][2]};
+      float att = 1;
+      if (l.pos[k][3] > 0) {
+        L = L - m.p;
+        att = clampf(1 - len(L) * l.pos[k][3], 0, 1);
+      }
+      light += V3{l.color[k][0], l.color[k][1], l.color[k][2]} * (att * .65f);
+    }
+    uint32_t color = c8(a) << 24 | c8(light.x) << 16 | c8(light.y) << 8 | c8(light.z);
+    V3 view = unit(m.p - eye, {0, 0, 1});
+    V3 right = unit(cross(V3{0, 1, 0}, view), perpendicular(view));
+    V3 up = cross(view, right);
+    float cs = cosf(m.rot), sn = sinf(m.rot);
+    V3 rx = (right * cs + up * sn) * rad, ry = (up * cs - right * sn) * rad;
+    V3 side{m.seed, m.dark, 0.f};
+    DropVertex v[4] = {{m.p - rx - ry, color, -1, -1, t, side},
+                       {m.p + rx - ry, color, 1, -1, t, side},
+                       {m.p - rx + ry, color, -1, 1, t, side},
+                       {m.p + rx + ry, color, 1, 1, t, side}};
+    for (int k : {0, 1, 2, 2, 1, 3})
+      dropVerts.push_back(v[k]);
+  }
+  if (dropVerts.empty())
+    return;
+  dev->SetVertexShader(vsDrp);
+  dev->SetPixelShader(psMst);
+  dev->SetVertexDeclaration(declDrop);
+  dev->SetTexture(2, noise);
+  dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+  dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+  setLights(l);
+  for (size_t i = 0; i < dropVerts.size(); i += 3 * 4096) {
+    size_t n = dropVerts.size() - i;
+    if (n > 3 * 4096)
+      n = 3 * 4096;
+    dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, UINT(n / 3), &dropVerts[i], sizeof(DropVertex));
+  }
 }
 
 void Renderer::drawDrops(const std::vector<Drop> &drops, const LightSet &l, V3 eye) {

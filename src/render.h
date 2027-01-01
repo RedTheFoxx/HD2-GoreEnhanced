@@ -32,8 +32,9 @@ public:
   // tileLight(tile) and tileMatrix(tile, M4&) are supplied by the game side.
   void draw(IDirect3DDevice9 *d, const std::vector<Tile *> &tiles,
             const std::vector<BodyView> &bodies, const std::vector<Drop> &drops,
-            const std::vector<TextureRef> &textures, const LightSet &dropLight,
-            const LightSet &(*tileLight)(Tile &), bool (*tileMatrix)(Tile &, M4 &));
+            const std::vector<Mist> &mists, const std::vector<TextureRef> &textures,
+            const LightSet &dropLight, const LightSet &(*tileLight)(Tile &),
+            bool (*tileMatrix)(Tile &, M4 &));
 
 private:
   struct TileGpu {
@@ -54,7 +55,7 @@ private:
   std::unordered_map<Body *, BodyGpu> bodyGpu;
   IDirect3DDevice9 *dev = nullptr;
   IDirect3DVertexShader9 *vsSurf = nullptr, *vsDrp = nullptr;
-  IDirect3DPixelShader9 *psMul = nullptr, *psSpec = nullptr, *psDrp = nullptr;
+  IDirect3DPixelShader9 *psMul = nullptr, *psSpec = nullptr, *psDrp = nullptr, *psMst = nullptr;
   IDirect3DVertexDeclaration9 *declSurf = nullptr, *declDrop = nullptr;
   IDirect3DTexture9 *noise = nullptr;
   bool failed = false;
@@ -65,8 +66,10 @@ private:
     V3 side;
   };
   std::vector<DropVertex> dropVerts;
+  std::vector<size_t> mistOrder;
   std::vector<int> next;                  // per drop, the following one in its jet
   std::unordered_map<uint32_t, int> heads; // per jet, the last drop seen
   void setLights(const LightSet &l);
+  void drawMist(const std::vector<Mist> &mists, const LightSet &l, V3 eye);
   void drawDrops(const std::vector<Drop> &drops, const LightSet &l, V3 eye);
 };

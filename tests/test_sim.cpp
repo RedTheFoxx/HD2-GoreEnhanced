@@ -345,6 +345,117 @@ int main(int argc, char **argv) {
       dumpTiles(s, 1, -1.f, -1.6f, 1.f, 1.5f, out + "/ground.ppm");
     }
   }
+  { // Non-arterial zones never produce arterial wounds or jets.
+    Sim s;
+    room(s, 0, S_CONCRETE, S_PLASTER);
+    Body *b = addBody(s, atlas, in, identity());
+    s.rng.s = 99991;
+    const int nonArtZones[] = {0, 3, 5, 7, 9, 10, 11};
+    for (int z : nonArtZones) {
+      for (int i = 0; i < 6; i++) {
+        b->wounds.clear();
+        b->blood.volume = b->blood.initial;
+        s.drops.clear();
+        s.hit({b->id, {.02f, 1.2f, -.2f}, {0, 0, 1}, 50, 0, z, false});
+        for (const Wound &w : b->wounds) {
+          CHECK(w.vessel != ARTERIAL, "non-arterial zone %d opened artery", z);
+          CHECK(w.jet == 0.f, "non-arterial zone %d has jet=%.3f", z, double(w.jet));
+        }
+        for (int k = 0; k < 120; k++)
+          s.step(1 / 60.f);
+        for (const Drop &d : s.drops)
+          CHECK(d.strand == 0, "non-arterial zone %d emitted jet strand %u", z, d.strand);
+      }
+    }
+    printf("non-arterial: 0 arterial wounds and 0 jet strands across 7 zones\n");
+  }
+  { // Arterial zones produce jets and much stronger impact spatter than non-arterial wounds.
+    Sim s;
+    room(s, 0, S_CONCRETE, S_PLASTER);
+    Body *b = addBody(s, atlas, in, identity());
+    s.rng.s = 54321;
+    // Measure non-arterial bullet impact (zone 0).
+    s.drops.clear();
+    s.hit({b->id, {.02f, 1.2f, -.2f}, {0, 0, 1}, 50, 0, 0, false});
+    size_t nonArtDrops = s.drops.size();
+    float nonArtMaxV = 0.f;
+    for (const Drop &d : s.drops)
+      nonArtMaxV = fmaxf(nonArtMaxV, len(d.v));
+    CHECK(nonArtDrops > 0, "non-arterial hit should still eject a few droplets");
+    CHECK(nonArtMaxV < 6.f, "non-arterial max speed %.2f too high", double(nonArtMaxV));
+
+    // Shoot arterial zones (1, 6, 8) until we hit an arterial wound with active pressure.
+    bool sawArtWound = false, sawStrand = false;
+    size_t artDrops = 0;
+    float artMaxV = 0.f;
+    for (int i = 0; i < 40 && !sawArtWound; i++) {
+      b->wounds.clear();
+      b->blood.volume = b->blood.initial;
+      b->blood.dead = false;
+      b->blood.mean = 93.f;
+      s.drops.clear();
+      int z = i % 3 == 0 ? 1 : i % 3 == 1 ? 6 : 8;
+      s.hit({b->id, {.02f, 1.3f, -.2f}, {0, 0, 1}, 50, 0, z, false});
+      for (const Wound &w : b->wounds)
+        if (w.vessel == ARTERIAL)
+          sawArtWound = true;
+      if (sawArtWound) {
+        artDrops = s.drops.size();
+        for (const Drop &d : s.drops)
+          artMaxV = fmaxf(artMaxV, len(d.v));
+        for (int k = 0; k < 180; k++) {
+          s.step(1 / 60.f);
+          for (const Drop &d : s.drops)
+            if (d.strand != 0)
+              sawStrand = true;
+        }
+      }
+    }
+    printf("spatter: non-art %zu drops (max %.1f m/s) vs art %zu drops (max %.1f m/s), strand=%d\n",
+           nonArtDrops, double(nonArtMaxV), artDrops, double(artMaxV), int(sawStrand));
+    CHECK(sawArtWound, "no arterial wound opened on arterial zones");
+    CHECK(sawStrand, "arterial wound did not emit pulsating jet strand");
+    CHECK(nonArtDrops * 2 < artDrops, "non-arterial drops %zu not < 50%% of arterial %zu", nonArtDrops, artDrops);
+    CHECK(artMaxV > 9.f, "arterial max speed %.2f too low", double(artMaxV));
+  }
+  { // Bullet-impact blood mist works on both live enemies and dead ragdolls, and respects cfg.mist=0.
+    Sim s;
+    room(s, 0, S_CONCRETE, S_PLASTER);
+    Body *b = addBody(s, atlas, in, identity());
+    s.rng.s = 77777;
+    s.hit({b->id, {.02f, 1.2f, -.2f}, {0, 0, 1}, 50, 0, 0, false});
+    size_t liveMists = s.mists.size();
+    CHECK(liveMists > 0, "live bullet hit did not spawn mist");
+    float v0 = liveMists ? len(s.mists[0].v) : 0.f;
+    for (int k = 0; k < 6; k++)
+      s.step(1 / 60.f);
+    float v1 = !s.mists.empty() ? len(s.mists[0].v) : 0.f;
+    CHECK(v1 < v0, "mist did not slow under drag: %.2f -> %.2f", double(v0), double(v1));
+    for (int k = 0; k < 90; k++)
+      s.step(1 / 60.f);
+    CHECK(s.mists.empty(), "mists did not expire cleanly: %zu left", s.mists.size());
+
+    // Dead ragdoll after heart stopped: mist should still spawn, no arterial spray jet.
+    b->blood.dead = true;
+    b->blood.deadFor = b->blood.heartStops + 2.f;
+    b->blood.update(1 / 60.f);
+    b->wounds.clear();
+    s.drops.clear();
+    s.hit({b->id, {.02f, 1.2f, -.2f}, {0, 0, 1}, 50, 0, 1, true});
+    CHECK(!s.mists.empty(), "dead ragdoll bullet hit did not spawn mist");
+    float deadMaxV = 0.f;
+    for (const Drop &d : s.drops)
+      deadMaxV = fmaxf(deadMaxV, len(d.v));
+    CHECK(deadMaxV < 6.f, "dead ragdoll emitted high-speed arterial spray: %.2f m/s", double(deadMaxV));
+
+    // Disabled mist spawns nothing.
+    s.mists.clear();
+    s.cfg.mist = 0.f;
+    s.hit({b->id, {.02f, 1.2f, -.2f}, {0, 0, 1}, 50, 0, 0, false});
+    CHECK(s.mists.empty(), "cfg.mist=0 still spawned %zu mists", s.mists.size());
+    printf("mist: live %zu puffs (drag %.2f -> %.2f m/s), ragdoll ok, disabled ok\n",
+           liveMists, double(v0), double(v1));
+  }
   { // Circulation: pressure falls with volume and the pulse is visible.
     Circulation c;
     float lo = 1e9f, hi = 0;

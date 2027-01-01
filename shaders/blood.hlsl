@@ -213,3 +213,25 @@ float4 psDrop(DropOut i) : COLOR0 {
   }
   return float4(c, a * i.world.w);
 }
+
+float4 psMist(DropOut i) : COLOR0 {
+  float r2 = dot(i.uv.xy, i.uv.xy);
+  clip(1.0 - r2);
+  float t = i.uv.z;
+  float seed = i.side.x;
+  float dark = i.side.y;
+  float2 nuv1 = i.uv.xy * .34 + float2(seed, seed * 1.73) + float2(0, t * .14);
+  float2 nuv2 = i.uv.xy * .68 + float2(seed * 2.31 + .37, seed * .89) - float2(t * .09, t * .16);
+  float n1 = tex2D(noiseMap, nuv1).r;
+  float n2 = tex2D(noiseMap, nuv2).g;
+  float wisp = n1 * .62 + n2 * .38;
+  float radial = saturate(1.0 - r2);
+  radial *= radial;
+  float density = radial * saturate((wisp - .14 - t * .24) * 1.9);
+  float a = density * i.color.a * i.world.w;
+  clip(a - .004);
+  float3 mistCol = lerp(float3(.42, .040, .034), float3(.22, .016, .015), saturate(density * 1.4));
+  mistCol = lerp(mistCol, mistCol * float3(.68, .75, .75), dark);
+  float3 lit = i.color.rgb + pSky.rgb * .18;
+  return float4(mistCol * lit, a);
+}

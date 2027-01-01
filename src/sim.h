@@ -13,6 +13,18 @@ struct Drop {
   uint32_t strand, seq; // consecutive drops of one jet
 };
 
+struct Mist {
+  V3 p, v;
+  float r0, r1; // start and end radius, m
+  float age;    // seconds alive
+  float life;   // lifetime, s
+  float alpha;  // peak opacity (subtle)
+  float rot;    // billboard angle, rad
+  float spin;   // angular speed, rad/s
+  float seed;   // noise uv seed (0..1)
+  float dark;   // 0 fresh crimson .. 1 darker clotted
+};
+
 struct HitEvent {
   uint32_t body;
   V3 pos, dir;
@@ -26,7 +38,8 @@ struct SimConfig {
   float amount = 1.f;     // scales every volume
   float clotting = 1.f;   // time scale of clotting and drying
   float jets = 1.f;
-  int maxTiles = 768, maxDrops = 3000, maxBodies = 24;
+  float mist = 1.f;       // scales impact mist opacity/presence; 0 disables
+  int maxTiles = 768, maxDrops = 3000, maxBodies = 24, maxMists = 256;
 };
 
 struct Sim {
@@ -38,6 +51,7 @@ struct Sim {
   std::unordered_map<uint64_t, std::vector<Tile *>> tileMap;
   std::vector<std::unique_ptr<Body>> bodies;
   std::vector<Drop> drops;
+  std::vector<Mist> mists;
   Rng rng;
   double now = 0;
   uint32_t nextId = 1;
@@ -67,6 +81,7 @@ struct Sim {
     tiles.clear();
     tileMap.clear();
     drops.clear();
+    mists.clear();
     world.clear();
     regions.clear();
     wanted.clear();
@@ -121,14 +136,16 @@ struct Sim {
 
   void open(Body &b, const Body::Hit &h, V3 dir, const HitEvent &e, float scale, bool exit) {
     // Chances that a hit in this part opens a large vessel.
-    static const float ART[12] = {.16f, .38f, .30f, .20f, .30f, .20f, .36f, .22f, .36f, .22f, .1f, .25f};
+    // Verified from HD2 FUN_005a1c90: 0 torso, 1 head/neck/throat, 2/4 upper arms,
+    // 3/5 forearms/hands, 6/8 thighs, 7/9 lower legs/feet, 10 other, 11 helmet.
+    static const float ART[12] = {0.f, .38f, .24f, 0.f, .24f, 0.f, .34f, 0.f, .34f, 0.f, 0.f, 0.f};
     int zone = e.zone >= 0 && e.zone < 12 ? e.zone : 0;
     uint8_t mat = b.atlas->groupMat[b.atlas->triGroup[size_t(h.tri)]];
     bool cloth = !substrate(mat).skin;
     float r = rng.unit();
     Wound w{};
     w.tri = h.tri, w.b0 = h.b0, w.b1 = h.b1;
-    float art = ART[zone] * (e.kind == 1 ? .7f : 1.f) * scale;
+    float art = ART[zone] * (e.kind == 1 ? (zone == 1 ? 2.f : .7f) : 1.f) * scale;
     w.vessel = r < art ? ARTERIAL : r < art + .55f ? VENOUS : CAPILLARY;
     w.flow = w.vessel == ARTERIAL ? rng.range(8.f, 20.f)
              : w.vessel == VENOUS ? rng.range(.9f, 2.8f)
@@ -143,10 +160,20 @@ struct Sim {
 
     V3 p = b.at(h.tri, h.b0, h.b1), n = b.normalAt(h.tri, h.b0, h.b1);
     int tx = b.atlas->find(h.tri, h.b0, h.b1);
-    float burst = (exit ? rng.range(2.5f, 6.f) : rng.range(.6f, 1.6f)) * scale * cfg.amount;
-    if (e.kind == 1)
-      burst *= .6f;
-    b.pour(tx, burst * .45f, w.width * (exit ? 2.4f : 1.7f), 0, true, rng);
+    bool artJet = w.vessel == ARTERIAL && b.blood.arterial() >= 25.f;
+    float burst, airShare;
+    if (artJet) {
+      burst = (exit ? rng.range(2.5f, 6.f) : rng.range(.6f, 1.6f)) * scale * cfg.amount;
+      if (e.kind == 1)
+        burst *= .6f;
+      airShare = e.kind == 1 ? .50f : .55f;
+    } else {
+      burst = (exit ? rng.range(1.2f, 2.8f) : rng.range(.4f, 1.0f)) * scale * cfg.amount;
+      if (e.kind == 1)
+        burst *= .6f;
+      airShare = e.kind == 1 ? .15f : (exit ? .18f : .14f);
+    }
+    b.pour(tx, burst * (1.f - airShare), w.width * (exit ? 2.4f : 1.7f), 0, true, rng);
     lose(b, burst);
     // Fine spots around the hole.
     for (int i = 0; i < (exit ? 14 : 6); i++) {
@@ -155,14 +182,30 @@ struct Sim {
       if (b.ray(o, -n * .14f, s))
         b.pour(b.atlas->find(s.tri, s.b0, s.b1), rng.range(.001f, .012f), .002f, 0, false, rng);
     }
+    if (e.kind == 0) {
+      V3 mAxis = exit ? unit(dir * 1.15f + n * .35f) : unit(n * .75f - dir * .65f);
+      puff(p, mAxis, exit, artJet, b.blood.dead || e.dead, scale);
+    } else if (e.kind == 2) {
+      puff(p, unit(n * .8f - dir * .3f), false, false, b.blood.dead || e.dead, scale * .5f);
+    }
     if (e.kind == 1) {
-      spray(b, p, unit(n + dir * -.2f), burst * .5f, .5f, 1.f, 3.f, 14);
+      if (artJet)
+        spray(b, p, unit(n + dir * -.2f), burst * airShare, .5f, 1.f, 3.f, 14, 20);
+      else
+        spray(b, p, unit(n + dir * -.2f), burst * airShare, .55f, .5f, 1.6f, 5, 4);
       return;
     }
-    if (exit) // forward spatter follows the bullet
-      spray(b, p, unit(dir * 1.2f + n * .4f), burst * .55f, .34f, 3.f, 17.f, 85);
-    else // back spatter: less, finer, towards the shooter
-      spray(b, p, unit(n * .8f - dir * .7f), burst * .55f, .5f, 1.5f, 8.f, 30);
+    if (exit) { // forward spatter follows the bullet
+      if (artJet)
+        spray(b, p, unit(dir * 1.2f + n * .4f), burst * airShare, .34f, 3.f, 16.f, 80, 40);
+      else
+        spray(b, p, unit(dir * 1.1f + n * .45f), burst * airShare, .52f, 1.0f, 4.2f, 16, 8);
+    } else { // back spatter: less, finer, towards the shooter
+      if (artJet)
+        spray(b, p, unit(n * .8f - dir * .7f), burst * airShare, .5f, 1.5f, 8.f, 28, 20);
+      else
+        spray(b, p, unit(n * .8f - dir * .6f), burst * airShare, .60f, .6f, 2.5f, 8, 4);
+    }
   }
 
   void lose(Body &b, float ml) {
@@ -175,7 +218,8 @@ struct Sim {
   static float dropVolume(float d) { return .5236f * d * d * d * 1e6f; } // ml
   static float dropSize(float ml) { return cbrtf(ml / .5236f) * 1e-2f; }
 
-  void spray(Body &b, V3 p, V3 axis, float ml, float cone, float v0, float v1, int count) {
+  void spray(Body &b, V3 p, V3 axis, float ml, float cone, float v0, float v1, int count,
+             int maxGouts = 40) {
     float left = ml;
     for (int i = 0; i < count && left > 0; i++) {
       // Many fine droplets, few large ones; the small ones fly fastest.
@@ -193,13 +237,52 @@ struct Sim {
     }
     if (left > 0) { // heavier gouts carry what is left
       int n = 1 + int(left / .06f);
-      n = n > 40 ? 40 : n;
+      n = n > maxGouts ? maxGouts : n;
       for (int i = 0; i < n; i++) {
         V3 dir = unit(axis + rng.ball() * cone * 1.1f);
         emit({p + dir * .012f, dir * rng.range(v0 * .4f, v0 * 1.3f), dropSize(left / float(n)), 0,
               0, b.id, 0, 0});
       }
     }
+  }
+  void puff(V3 p, V3 axis, bool exit, bool arterial, bool deadBody, float scale) {
+    if (cfg.mist <= 0.f || cfg.maxMists <= 0)
+      return;
+    int count = exit ? (arterial ? 6 : 4) : (arterial ? 4 : 3);
+    float strength = clampf(cfg.mist, 0.f, 2.f) * clampf(scale, .3f, 1.5f);
+    float dark = deadBody ? .55f : 0.f;
+    for (int i = 0; i < count; i++) {
+      float frac = count > 1 ? float(i) / float(count - 1) : .5f;
+      V3 d = unit(axis + rng.ball() * (exit ? .42f : .55f));
+      float speed =
+          (exit ? lerpf(.75f, arterial ? 2.8f : 2.0f, frac) : lerpf(.45f, 1.35f, frac)) *
+          rng.range(.75f, 1.2f);
+      float r0 = exit ? rng.range(.035f, .065f) : rng.range(.025f, .045f);
+      float r1 = (exit ? rng.range(.18f, .32f) : rng.range(.13f, .22f)) * (arterial ? 1.15f : 1.f);
+      float life = exit ? rng.range(.36f, .62f) : rng.range(.28f, .48f);
+      float alpha = (exit ? rng.range(.20f, .30f) : rng.range(.16f, .25f)) *
+                    (arterial ? 1.15f : 1.f) * (deadBody ? .88f : 1.f) * strength;
+      alpha = clampf(alpha, 0.f, .48f);
+      if (int(mists.size()) >= cfg.maxMists)
+        mists.erase(mists.begin());
+      mists.push_back({p + d * rng.range(.01f, .035f), d * speed, r0, r1, 0.f, life, alpha,
+                       rng.range(0.f, 6.2831853f), rng.range(-1.4f, 1.4f), rng.unit(), dark});
+    }
+  }
+  void stepMists(float dt) {
+    size_t keep = 0;
+    float drag = expf(-6.5f * dt);
+    for (size_t i = 0; i < mists.size(); i++) {
+      Mist m = mists[i];
+      m.age += dt;
+      if (m.age >= m.life)
+        continue;
+      m.v = m.v * drag + V3{0, -.32f * dt, 0};
+      m.p += m.v * dt;
+      m.rot += m.spin * dt;
+      mists[keep++] = m;
+    }
+    mists.resize(keep);
   }
   void emit(const Drop &d) {
     if (int(drops.size()) < cfg.maxDrops)
@@ -601,6 +684,7 @@ struct Sim {
     }
     double c1 = clock();
     fly(dt);
+    stepMists(dt);
     double c2 = clock();
     tileDelta.resize(TN * TN);
     for (size_t i = 0; i < tiles.size(); i++) {

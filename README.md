@@ -10,9 +10,11 @@ réel, sur les corps comme sur le décor.
   pression qui réagissent à la perte. Les plaies sont artérielles, veineuses ou
   capillaires selon la zone touchée ; elles coagulent, et le cœur s'arrête
   quelques secondes après la mort.
-- **Jets et projections** : les artères giclent au rythme du pouls. Une balle
-  projette du sang à l'entrée et, si elle ressort, vers l'avant : sol, murs,
-  objets et corps voisins sont éclaboussés.
+- **Jets et projections** : seules les plaies artérielles (zones artérielles
+  comme le cou, le haut des bras ou les cuisses) giclent au rythme du pouls et
+  projettent un jet à l'impact ; les autres blessures projettent beaucoup moins
+  de gouttelettes et moins loin. Les balles dégagent aussi une brume de sang
+  discrète à l'impact, sur les ennemis comme sur les cadavres.
 - **Écoulement** : sur le décor, un film liquide par cellules de 4 mm suit la
   pente et le relief réels du terrain, coule le long des murs, goutte, forme
   des flaques et est absorbé selon le matériau. Sur une paroi il se divise en

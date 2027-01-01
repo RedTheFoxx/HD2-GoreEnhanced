@@ -385,6 +385,7 @@ static void lightAt(V3 p, void *visual, LightSet &o) {
 // ---- frame exchange ------------------------------------------------------------------
 static void *gSceneSeen, *gTreeSeen;
 static std::vector<Drop> gDropView;
+static std::vector<Mist> gMistView;
 // What is drawn while the worker changes the lists; tiles it drops stay alive in gSim.freed.
 static std::vector<Tile *> gTileView;
 static std::vector<Body *> gBodyList;
@@ -407,6 +408,7 @@ static void resetMission() {
   gScene.clear();
   gScene.known.clear();
   gDropView.clear();
+  gMistView.clear();
   gTileView.clear();
   gBodyList.clear();
   gBodyViews.clear();
@@ -452,7 +454,7 @@ static void dropLink(size_t i) { // idle only
 static void exchange(IDirect3DDevice9 *d) {
   if (!idle())
     return;
-  if (gLinks.empty() && gSim.tiles.empty() && gSim.drops.empty())
+  if (gLinks.empty() && gSim.tiles.empty() && gSim.drops.empty() && gSim.mists.empty())
     return;
   for (auto &t : gSim.freed) {
     gTileLight.erase(t->id);
@@ -560,6 +562,7 @@ static void exchange(IDirect3DDevice9 *d) {
     }
   }
   gDropView = gSim.drops;
+  gMistView = gSim.mists;
   gTileView.clear(), gBodyList.clear();
   for (auto &t : gSim.tiles)
     gTileView.push_back(t.get());
@@ -638,7 +641,8 @@ static void drawAll(IDirect3DDevice9 *d) {
     gTileLight.clear();
     gLightClock = gNow;
   }
-  gRender.draw(d, gTileView, gBodyViews, gDropView, gScene.textures, dropLight, tileLight, tileMatrix);
+  gRender.draw(d, gTileView, gBodyViews, gDropView, gMistView, gScene.textures, dropLight, tileLight,
+               tileMatrix);
 }
 
 // ---- hooks --------------------------------------------------------------------------
@@ -691,17 +695,17 @@ static void frame() {
     return;
   double t0 = seconds();
   exchange(d);
-  if (!gLinks.empty() || !gTileView.empty())
+  if (!gLinks.empty() || !gTileView.empty() || !gDropView.empty() || !gMistView.empty())
     drawAll(d);
   gFrameMs += (seconds() - t0) * 1000;
   gFrames++;
   static double said = 0;
   if (gVerbose && gNow > said + 5 && idle()) {
     said = gNow;
-    core::log("[state] tris=%u wanted=%u waiting=%u posed=%d t=%.0f bodies=%u tiles=%u drawn=%u drops=%u shed=%.0f ml worker %.2f/%.1f ms uploads=%u",
+    core::log("[state] tris=%u wanted=%u waiting=%u posed=%d t=%.0f bodies=%u tiles=%u drawn=%u drops=%u mists=%u shed=%.0f ml worker %.2f/%.1f ms uploads=%u",
               gScene.imported, unsigned(gSim.wanted.size()), unsigned(gEvents.size()),
               !gSim.bodies.empty() && gSim.bodies[0]->posed, gNow, unsigned(gLinks.size()), unsigned(gSim.tiles.size()), gRender.drawnTiles,
-              unsigned(gDropView.size()), double(gSim.shed), double(gWork.stepMs), double(gWork.worstMs),
+              unsigned(gDropView.size()), unsigned(gMistView.size()), double(gSim.shed), double(gWork.stepMs), double(gWork.worstMs),
               gRender.uploads);
     size_t awake = 0;
     for (auto &t : gSim.tiles)
@@ -883,6 +887,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI() {
   gVerbose = core::iniInt(L"Verbose", 0, 0, 1) != 0;
   gSim.cfg.amount = float(core::iniInt(L"BloodAmount", 100, 10, 400)) / 100.f;
   gSim.cfg.jets = float(core::iniInt(L"ArterialJets", 100, 0, 140)) / 100.f;
+  gSim.cfg.mist = float(core::iniInt(L"BloodMist", 100, 0, 200)) / 100.f;
   gSim.cfg.clotting = float(core::iniInt(L"ClottingSpeed", 100, 0, 2000)) / 100.f;
   gSim.film.setViscosity(float(core::iniInt(L"Viscosity", 100, 25, 1000)) / 100.f);
   gSim.film.contact = float(core::iniInt(L"Adhesion", 100, 0, 400)) / 100.f;
